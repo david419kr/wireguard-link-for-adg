@@ -25,6 +25,11 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
+import android.text.format.DateUtils;
+import android.text.format.Formatter;
+import org.json.JSONException;
+import org.json.JSONObject;
 import android.text.Editable;
 import android.text.TextUtils;
 import android.text.TextWatcher;
@@ -55,7 +60,13 @@ public final class MainActivity extends Activity {
     private LinearLayout rows;
     private TextView selected, state, mode, connect, count, integrationStatus, importButton, exportButton;
     private Switch integration;
-    private TextView ping;
+    private TextView ping, download, upload, handshake;
+    private LinearLayout traffic;
+    private final ExecutorService samples = Executors.newSingleThreadExecutor();
+    private final Runnable sample = this::sampleTraffic;
+    private TrafficSample previous;
+    private boolean resumed, sampling;
+    private int sampleGeneration;
     private long displayedEngine;
     private boolean updating, busy, permissionRequest, notificationAsked, storageErrorShown;
     private Boolean paintedEnabled;
@@ -89,13 +100,16 @@ public final class MainActivity extends Activity {
         IntegrationManager.init(this);
         LinearLayout page = column();
         page.setBackgroundColor(pageColor);
-        page.setPadding(dp(16), 0, dp(16), 0);
-        page.setOnApplyWindowInsetsListener((view, insets) -> {
+        ScrollView scroll = new ScrollView(this);
+        scroll.setOnApplyWindowInsetsListener((view, insets) -> {
             view.setPadding(dp(16) + insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
                     dp(16) + insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
             return insets;
         });
-        setContentView(page);
+        scroll.setFillViewport(true);
+        scroll.setBackgroundColor(pageColor);
+        scroll.addView(page, new ScrollView.LayoutParams(-1, -2));
+        setContentView(scroll);
 
         EditText search = new EditText(this);
         search.setTextSize(16); search.setTextColor(foreground); search.setHintTextColor(secondary);
@@ -131,6 +145,17 @@ public final class MainActivity extends Activity {
         ping.setVisibility(View.GONE);
         connection.addView(ping, new LinearLayout.LayoutParams(-2, -2));
         add(focus, connection, 12, -2);
+        traffic = column();
+        LinearLayout rates = row();
+        download = label("", 13, foreground, true);
+        upload = label("", 13, foreground, true);
+        rates.addView(download, new LinearLayout.LayoutParams(0, -2, 1));
+        rates.addView(upload, new LinearLayout.LayoutParams(0, -2, 1));
+        traffic.addView(rates);
+        handshake = label("", 12, secondary, false);
+        add(traffic, handshake, 7, -2);
+        traffic.setVisibility(View.GONE);
+        add(focus, traffic, 12, -2);
         add(page, focus, 12, -2);
         connect = action(UiText.t(this, "연결"), true, view -> toggleConnection());
         connect.setTextSize(17); add(page, connect, 14, dp(54));
@@ -161,22 +186,31 @@ public final class MainActivity extends Activity {
         LinearLayout section = row();
         section.addView(label(UiText.t(this, "내 터널"), 17, foreground, true), new LinearLayout.LayoutParams(0, -2, 1));
         count = label("", 13, secondary, false); section.addView(count); add(page, section, 20, -2);
-        ScrollView scroll = new ScrollView(this); scroll.setFillViewport(true); scroll.setClipToPadding(false);
         rows = column(); rows.setPadding(0, dp(12), 0, dp(20));
-        scroll.addView(rows, new ScrollView.LayoutParams(-1, -2));
-        page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        page.addView(rows);
     }
 
     @Override protected void onResume() {
         super.onResume();
+        resumed = true;
         CompatibilityShortcuts.refresh(this);
         IntentFilter filter = new IntentFilter(TunnelController.ACTION_STATE);
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(stateChanges, filter, Context.RECEIVER_NOT_EXPORTED);
         else registerReceiver(stateChanges, filter);
         refreshState();
     }
-    @Override protected void onPause() { unregisterReceiver(stateChanges); super.onPause(); }
-    @Override protected void onDestroy() { main.removeCallbacksAndMessages(null); files.shutdown(); super.onDestroy(); }
+    @Override protected void onPause() {
+        resumed = false;
+        resetSamples();
+        unregisterReceiver(stateChanges);
+        super.onPause();
+    }
+    @Override protected void onDestroy() {
+        main.removeCallbacksAndMessages(null);
+        samples.shutdown();
+        files.shutdown();
+        super.onDestroy();
+    }
 
     private void refresh() {
         if (selected == null) return;
@@ -192,9 +226,14 @@ public final class MainActivity extends Activity {
             focusShield.setActive(active);
             long engine = active ? TunnelController.engineId() : 0;
             if (displayedEngine != engine) {
+                resetSamples();
                 displayedEngine = engine;
                 ping.setEnabled(true);
                 ping.setText(UiText.t(this, "DNS 핑"));
+            }
+            if (engine != 0 && resumed && !sampling) {
+                sampling = true;
+                main.post(sample);
             }
             ping.setVisibility(engine != 0 && TunnelController.integrated() ? View.VISIBLE : View.GONE);
             mode.setText(TunnelController.mode());
@@ -262,6 +301,51 @@ public final class MainActivity extends Activity {
                 add(rows, empty, 0, -2);
             }
         } catch (Exception ignored) { showStorageError(); }
+    }
+
+    private void resetSamples() {
+        main.removeCallbacks(sample);
+        sampleGeneration++;
+        sampling = false;
+        previous = null;
+        traffic.setVisibility(View.GONE);
+    }
+
+    private void sampleTraffic() {
+        int generation = sampleGeneration;
+        long engine = displayedEngine;
+        samples.execute(() -> {
+            String raw = TunnelController.statistics();
+            long now = SystemClock.elapsedRealtime();
+            main.post(() -> {
+                if (generation != sampleGeneration || !resumed) return;
+                if (engine != TunnelController.engineId()) { resetSamples(); return; }
+                try {
+                    JSONObject data = new JSONObject(raw);
+                    previous = new TrafficSample(previous, engine, now, data.getLong("rx_bytes"),
+                            data.getLong("tx_bytes"), data.getLong("last_handshake_time_sec"));
+                    String down = transfer(previous.down, previous.received);
+                    String up = transfer(previous.up, previous.sent);
+                    download.setText("↓ " + down);
+                    upload.setText("↑ " + up);
+                    download.setContentDescription(UiText.format(this, "다운로드 %s", down));
+                    upload.setContentDescription(UiText.format(this, "업로드 %s", up));
+                    handshake.setText(previous.handshake == 0 ? UiText.t(this, "첫 핸드셰이크 대기 중")
+                            : UiText.format(this, "최근 핸드셰이크 · %s", DateUtils.getRelativeTimeSpanString(
+                                    previous.handshake * 1000, System.currentTimeMillis(), DateUtils.SECOND_IN_MILLIS)));
+                    traffic.setVisibility(View.VISIBLE);
+                } catch (JSONException unavailable) {
+                    previous = null;
+                    traffic.setVisibility(View.GONE);
+                }
+                main.postDelayed(sample, 1000);
+            });
+        });
+    }
+
+    private String transfer(long rate, long total) {
+        String speed = rate < 0 ? "—" : Formatter.formatShortFileSize(this, rate) + "/s";
+        return speed + "\n" + UiText.format(this, "누적 %s", Formatter.formatShortFileSize(this, total));
     }
 
     private void measurePing() {

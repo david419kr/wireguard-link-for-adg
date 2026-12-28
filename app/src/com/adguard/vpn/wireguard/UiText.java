@@ -171,6 +171,11 @@ final class UiText {
         EN.put("%d ms ↻", "%d ms ↻");
         EN.put("터널 경로에 포함된 DNS 서버가 없습니다.", "No configured DNS server is routed through the tunnel.");
         EN.put("DNS 서버가 핑에 응답하지 않았습니다. ICMP가 차단됐을 수 있습니다.", "No ping reply from the DNS server. ICMP may be blocked.");
+        EN.put("첫 핸드셰이크 대기 중", "Waiting for first handshake");
+        EN.put("최근 핸드셰이크 · %s", "Last handshake · %s");
+        EN.put("누적 %s", "Total %s");
+        EN.put("다운로드 %s", "Download %s");
+        EN.put("업로드 %s", "Upload %s");
     }
     static Locale locale(Context context) {
         if (context != null) {
