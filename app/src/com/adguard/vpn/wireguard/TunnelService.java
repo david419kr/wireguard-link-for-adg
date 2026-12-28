@@ -62,8 +62,7 @@ public final class TunnelService extends VpnService {
     private String runningConfig;
     private boolean proxy, foreground, vpnRevoked;
     private volatile boolean destroyed;
-    private int retries;
-    private boolean peerTimedOut;
+    private int networkRetries, peerRetries;
     private String lastTitle, lastText;
     private boolean lastActive, lastEnabled;
     private ConnectivityManager connectivity;
@@ -118,12 +117,12 @@ public final class TunnelService extends VpnService {
         worker.removeMessages(RECONCILE_NOW);
         worker.sendEmptyMessage(RECONCILE_NOW);
     }
-    private void retryLater() {
+    private void retryLater(int failures) {
         if (!destroyed && TunnelController.isEnabled()) {
             // Never remove a new selection or state change queued during this attempt.
             worker.removeCallbacks(retry);
             retriesScheduled.incrementAndGet();
-            worker.postDelayed(retry, RecoveryPolicy.retryDelay(retries++));
+            worker.postDelayed(retry, RecoveryPolicy.retryDelay(failures));
         }
     }
 
@@ -137,8 +136,8 @@ public final class TunnelService extends VpnService {
             if (profile == null) { permanentFailure(); return; }
             if (RecoveryPolicy.waitForPeer(IntegrationManager.isEnabled(), IntegrationManager.isInstalled(), IntegrationManager.isPeerReady())) {
                 closeEngine();
-                IntegrationManager.ensureConnection(!peerTimedOut);
-                if (!peerTimedOut) {
+                IntegrationManager.ensureConnection(peerRetries == 0);
+                if (peerRetries == 0) {
                     TunnelController.update(false, "AdG 연동 상태 확인 중", "AdG 통합");
                 }
                 showNotification(profile);
@@ -146,14 +145,13 @@ public final class TunnelService extends VpnService {
                 if (destroyed || worker.hasMessages(RECONCILE_NOW)) return;
                 if (!IntegrationManager.isPeerReady()) {
                     peerTimeouts.incrementAndGet();
-                    peerTimedOut = true;
                     TunnelController.update(false, "AdG를 열거나 연동을 꺼주세요", "AdG 통합");
                     showNotification(profile);
-                    retryLater();
+                    retryLater(peerRetries++);
                     return;
                 }
             }
-            peerTimedOut = false;
+            peerRetries = 0;
             boolean wantedProxy = TunnelController.integrated();
             if (!TunnelController.isEnabled()) { stopTunnel(); return; }
             if (vpnRevoked && !wantedProxy) {
@@ -163,7 +161,7 @@ public final class TunnelService extends VpnService {
             }
             String mode = wantedProxy ? "AdG 통합" : "WireGuard VPN";
             if (handle != 0 && proxy == wantedProxy && profile.id.equals(runningProfile) && profile.config.equals(runningConfig)) {
-                retries = 0;
+                networkRetries = 0;
                 showNotification(profile); return;
             }
             closeEngine();
@@ -212,7 +210,7 @@ public final class TunnelService extends VpnService {
             }
             runningProfile = profile.id;
             runningConfig = profile.config;
-            retries = 0;
+            networkRetries = 0;
             if (proxy) { vpnRevoked = false; worker.removeCallbacks(revokeTimeout); }
             TunnelController.update(true, "연결됨", mode);
             showNotification(profile);
@@ -224,7 +222,7 @@ public final class TunnelService extends VpnService {
             android.util.Log.w("WireGuardTunnel", "Tunnel start failed: " + failure.getClass().getSimpleName());
             TunnelController.update(false, "재연결 중", TunnelController.modeKey());
             showNotification();
-            retryLater();
+            retryLater(networkRetries++);
         }
     }
     private void permanentFailure() {
@@ -266,8 +264,13 @@ public final class TunnelService extends VpnService {
     }
     private void refreshNetwork() {
         if (destroyed || !TunnelController.isEnabled()) return;
-        retries = 0;
-        if (handle == 0) { reconcileSoon(); return; }
+        networkRetries = 0;
+        if (handle == 0) {
+            // Radio changes cannot supply a missing Binder reply. Keep the scheduled
+            // peer retry; a registration or state change already requests an immediate sync.
+            if (peerRetries == 0 || IntegrationManager.isPeerReady()) reconcileSoon();
+            return;
+        }
         try {
             rebinds.incrementAndGet();
             if (!NativeEngine.networkChanged(handle)) throw new IllegalStateException("Socket rebind failed");
@@ -283,7 +286,7 @@ public final class TunnelService extends VpnService {
             closeEngine();
             TunnelController.update(false, "재연결 중", TunnelController.modeKey());
             showNotification();
-            retryLater();
+            retryLater(networkRetries++);
         }
     }
     private void protectSockets() {
@@ -308,7 +311,7 @@ public final class TunnelService extends VpnService {
         runningProfile = runningConfig = null;
     }
     private void stopTunnel() {
-        peerTimedOut = false;
+        networkRetries = peerRetries = 0;
         worker.removeMessages(RECONCILE_NOW);
         worker.removeCallbacks(retry);
         worker.removeCallbacks(refreshNetwork);
