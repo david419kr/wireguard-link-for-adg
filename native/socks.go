@@ -13,8 +13,12 @@ import (
 	"net/netip"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 )
+
+// Process totals count established upstream flows, not packets or retries.
+var tcpFlows, udpFlows atomic.Uint64
 
 type proxyDial func(context.Context, string, string, uint16) (net.Conn, error)
 type socksServer struct {
@@ -207,6 +211,7 @@ func (s *socksServer) handle(c net.Conn) {
 			reply(c, 5, nil)
 			return
 		}
+		tcpFlows.Add(1)
 		defer remote.Close()
 		reply(c, 0, remote.LocalAddr())
 		done := make(chan struct{})
@@ -345,6 +350,7 @@ func (s *socksServer) udpAssociate(control net.Conn, declaredHost string, declar
 				continue
 			}
 			address := addressBytes(addr)
+			udpFlows.Add(1)
 			flow = &idleConn{Conn: remote}
 			mu.Lock()
 			flows[key] = flow

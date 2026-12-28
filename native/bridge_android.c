@@ -55,6 +55,7 @@ JNIEXPORT jbyteArray JNICALL JNI(normalizeStored)(JNIEnv *env,jclass klass,jbyte
     free(output);
     return result;
 }
+JNIEXPORT jlong JNICALL JNI(flowCount)(JNIEnv *env,jclass klass,jboolean udp) {return wgFlowCount(udp);}
 JNIEXPORT jint JNICALL JNI(pingDNS)(JNIEnv *env,jclass klass,jlong handle) {return wgPingDNS(handle);}
 JNIEXPORT jstring JNICALL JNI(statistics)(JNIEnv *env,jclass klass,jlong handle) {return string_result(env,wgStats(handle));}
 JNIEXPORT jstring JNICALL JNI(lastError)(JNIEnv *env,jclass klass) {return string_result(env,wgLastError());}

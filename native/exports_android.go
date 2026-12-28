@@ -39,6 +39,14 @@ func wgStop(id C.ulonglong) { stopEngine(uint64(id)) }
 //export wgPingDNS
 func wgPingDNS(id C.ulonglong) C.int { return C.int(pingDNS(uint64(id))) }
 
+//export wgFlowCount
+func wgFlowCount(udp C.int) C.ulonglong {
+	if udp != 0 {
+		return C.ulonglong(udpFlows.Load())
+	}
+	return C.ulonglong(tcpFlows.Load())
+}
+
 //export wgStats
 func wgStats(id C.ulonglong) *C.char { return C.CString(stats(uint64(id))) }
 

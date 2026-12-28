@@ -9,6 +9,7 @@ final class NativeEngine {
     static native String startSocks(long handle, String host, int port, String username, String password, String allowedIpsCsv);
     static native void stop(long handle);
     static native byte[] normalizeStored(byte[] archive);
+    static native long flowCount(boolean udp);
     static native int pingDNS(long handle);
     static native String statistics(long handle);
     static native String lastError();

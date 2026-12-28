@@ -17,6 +17,9 @@ Service creation, start commands and native engine starts are counted separately
 Network events count available/lost callbacks before debouncing. Rebind failures
 include endpoint refresh failures. Sync requests count outgoing AdGuard wake-ups.
 A scheduled retry may be superseded by a state change before it runs.
+Compare `reconciles` with `notifications` to distinguish state checks from
+notification posts. After engine startup, `tcpFlows` and `udpFlows` report
+successful SOCKS connections and UDP destination flows across the process.
 
 Compare equal screen-off idle intervals and equal transfers separately with
 the same profile, radio and AdGuard settings. Record device energy and CPU time

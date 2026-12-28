@@ -40,12 +40,16 @@ public final class TunnelService extends VpnService {
     private static final AtomicInteger engineStarts = new AtomicInteger(), engineStops = new AtomicInteger();
     private static final AtomicInteger networkEvents = new AtomicInteger(), rebinds = new AtomicInteger();
     private static final AtomicInteger rebindFailures = new AtomicInteger(), peerTimeouts = new AtomicInteger();
+    private static final AtomicInteger reconciles = new AtomicInteger(), notifications = new AtomicInteger();
     private static final AtomicInteger retriesScheduled = new AtomicInteger();
 
     @Override protected void dump(FileDescriptor fd, PrintWriter out, String[] args) {
         out.println("WireGuard process counters");
         out.println("serviceCreates=" + serviceCreates + " serviceDestroys=" + serviceDestroys + " startCommands=" + startCommands);
         out.println("engineStarts=" + engineStarts + " engineStops=" + engineStops + " retriesScheduled=" + retriesScheduled);
+        out.println("reconciles=" + reconciles + " notifications=" + notifications);
+        if (engineStarts.get() > 0)
+            out.println("tcpFlows=" + NativeEngine.flowCount(false) + " udpFlows=" + NativeEngine.flowCount(true));
         out.println("networkEvents=" + networkEvents + " rebinds=" + rebinds + " rebindFailures=" + rebindFailures);
         out.println("syncRequests=" + IntegrationManager.syncRequests() + " peerTimeouts=" + peerTimeouts);
     }
@@ -115,6 +119,7 @@ public final class TunnelService extends VpnService {
 
     private void reconcile() {
         if (destroyed) return;
+        reconciles.incrementAndGet();
         if (!TunnelController.isEnabled()) { stopTunnel(); return; }
         try {
             WireGuardProfile profile = TunnelController.selectedProfile();
@@ -295,6 +300,7 @@ public final class TunnelService extends VpnService {
         // Keep a dismissible reconnect action without keeping the service in the foreground.
         if (foreground) { stopForeground(STOP_FOREGROUND_DETACH); foreground = false; }
         getSystemService(NotificationManager.class).notify(NOTIFICATION, notification(false));
+        notifications.incrementAndGet();
         stopSelf();
     }
     private synchronized void showNotification() {
@@ -302,6 +308,7 @@ public final class TunnelService extends VpnService {
         Notification next = notification(foreground);
         if (next == null) return;
         startForeground(NOTIFICATION, next);
+        notifications.incrementAndGet();
         foreground = true;
     }
     private Notification notification(boolean skipUnchanged) {
@@ -355,6 +362,7 @@ public final class TunnelService extends VpnService {
                     .setSmallIcon(com.adguard.vpn.R.drawable.ic_shield_inactive)
                     .addExtras(policy).setColor(0xffa4a7b0).setOnlyAlertOnce(true).build();
             manager.notify(NOTIFICATION, updated);
+            notifications.incrementAndGet();
         }
     }
     @Override public void onRevoke() {
