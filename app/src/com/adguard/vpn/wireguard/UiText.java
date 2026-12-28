@@ -173,7 +173,7 @@ final class UiText {
         EN.put("DNS 서버가 핑에 응답하지 않았습니다. ICMP가 차단됐을 수 있습니다.", "No ping reply from the DNS server. ICMP may be blocked.");
         EN.put("첫 핸드셰이크 대기 중", "Waiting for first handshake");
         EN.put("최근 핸드셰이크 · %s", "Last handshake · %s");
-        EN.put("누적 %s", "Total %s");
+        EN.put("세션 누적 %s", "Session total %s");
         EN.put("다운로드 %s", "Download %s");
         EN.put("업로드 %s", "Upload %s");
         EN.put("개인키(PrivateKey)가 없거나 형식이 올바르지 않습니다.", "PrivateKey is missing or has an invalid format.");

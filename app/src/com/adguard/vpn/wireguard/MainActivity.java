@@ -349,7 +349,7 @@ public final class MainActivity extends Activity {
 
     private String transfer(long rate, long total) {
         String speed = rate < 0 ? "—" : Formatter.formatShortFileSize(this, rate) + "/s";
-        return speed + "\n" + UiText.format(this, "누적 %s", Formatter.formatShortFileSize(this, total));
+        return speed + "\n" + UiText.format(this, "세션 누적 %s", Formatter.formatShortFileSize(this, total));
     }
 
     private void measurePing() {
