@@ -211,7 +211,7 @@ func (s *socksServer) handle(c net.Conn) {
 		reply(c, 0, remote.LocalAddr())
 		done := make(chan struct{})
 		pump := func(dst, src net.Conn) {
-			_, err := io.Copy(idleConn{dst}, idleConn{src})
+			_, err := io.Copy(&idleConn{Conn: dst}, &idleConn{Conn: src})
 			if err == nil {
 				if writer, ok := dst.(interface{ CloseWrite() error }); ok {
 					err = writer.CloseWrite()
@@ -234,14 +234,34 @@ func (s *socksServer) handle(c net.Conn) {
 	}
 }
 
-type idleConn struct{ net.Conn }
+// One reader and one writer per connection. Refresh deadlines at most once
+// per second during bursts instead of allocating a gVisor timer per packet.
+type idleConn struct {
+	net.Conn
+	nextRead, nextWrite time.Time
+}
 
-func (c idleConn) Read(b []byte) (int, error) {
-	c.SetReadDeadline(time.Now().Add(5 * time.Minute))
+func (c *idleConn) refreshRead(timeout time.Duration) {
+	now := time.Now()
+	if !now.Before(c.nextRead) {
+		c.nextRead = now.Add(time.Second)
+		c.SetReadDeadline(c.nextRead.Add(timeout))
+	}
+}
+func (c *idleConn) refreshWrite(timeout time.Duration) {
+	now := time.Now()
+	if !now.Before(c.nextWrite) {
+		c.nextWrite = now.Add(time.Second)
+		c.SetWriteDeadline(c.nextWrite.Add(timeout))
+	}
+}
+
+func (c *idleConn) Read(b []byte) (int, error) {
+	c.refreshRead(5 * time.Minute)
 	return c.Conn.Read(b)
 }
-func (c idleConn) Write(b []byte) (int, error) {
-	c.SetWriteDeadline(time.Now().Add(30 * time.Second))
+func (c *idleConn) Write(b []byte) (int, error) {
+	c.refreshWrite(30 * time.Second)
 	return c.Conn.Write(b)
 }
 
@@ -270,7 +290,7 @@ func (s *socksServer) udpAssociate(control net.Conn, declaredHost string, declar
 	reply(control, 0, relay.LocalAddr())
 	var client *net.UDPAddr
 	var mu sync.Mutex
-	flows := make(map[string]net.Conn)
+	flows := make(map[string]*idleConn)
 	defer func() {
 		mu.Lock()
 		for _, f := range flows {
@@ -312,15 +332,16 @@ func (s *socksServer) udpAssociate(control net.Conn, declaredHost string, declar
 				continue
 			}
 			dialCtx, stop := context.WithTimeout(ctx, 10*time.Second)
-			flow, err = s.dial(dialCtx, "udp", host, port)
+			remote, err := s.dial(dialCtx, "udp", host, port)
 			stop()
 			if err != nil {
 				continue
 			}
+			flow = &idleConn{Conn: remote}
 			mu.Lock()
 			flows[key] = flow
 			mu.Unlock()
-			go func(f net.Conn, key string, target *net.UDPAddr) {
+			go func(f *idleConn, key string, target *net.UDPAddr) {
 				defer func() {
 					f.Close()
 					mu.Lock()
@@ -329,24 +350,26 @@ func (s *socksServer) udpAssociate(control net.Conn, declaredHost string, declar
 					}
 					mu.Unlock()
 				}()
-				data := make([]byte, 65535)
+				// The connected peer and SOCKS header stay fixed for this flow.
+				address := addressBytes(f.RemoteAddr())
+				offset := 3 + len(address)
+				packet := make([]byte, offset+65535)
+				copy(packet[3:], address)
 				for {
-					f.SetReadDeadline(time.Now().Add(2 * time.Minute))
-					n, err := f.Read(data)
+					f.refreshRead(2 * time.Minute)
+					n, err := f.Conn.Read(packet[offset:])
 					if err != nil {
 						return
 					}
-					packet := append([]byte{0, 0, 0}, addressBytes(f.RemoteAddr())...)
-					packet = append(packet, data[:n]...)
 					relay.SetWriteDeadline(time.Now().Add(10 * time.Second))
-					if _, err = relay.WriteToUDP(packet, target); err != nil {
+					if _, err = relay.WriteToUDP(packet[:offset+n], target); err != nil {
 						return
 					}
 				}
 			}(flow, key, client)
 		}
-		flow.SetWriteDeadline(time.Now().Add(10 * time.Second))
-		if _, err = flow.Write(r.remaining()); err != nil {
+		flow.refreshWrite(10 * time.Second)
+		if _, err = flow.Conn.Write(r.remaining()); err != nil {
 			flow.Close()
 			mu.Lock()
 			if flows[key] == flow {

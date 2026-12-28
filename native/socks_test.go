@@ -184,6 +184,12 @@ func TestUDPAssociateAndFragmentRejection(t *testing.T) {
 	if !bytes.Equal(b[:n], frame) {
 		t.Fatalf("UDP reply mismatch")
 	}
+	// Reusing the same flow must not leak bytes from the previous reply.
+	short := frame[:len(frame)-5]
+	udp.Write(short)
+	if n, err = udp.Read(b); err != nil || !bytes.Equal(b[:n], short) {
+		t.Fatal("short UDP reply mismatch")
+	}
 	frame[2] = 1
 	udp.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
 	udp.Write(frame)
