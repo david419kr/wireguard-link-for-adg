@@ -111,7 +111,9 @@ public final class TunnelController {
     static void update(boolean active, String message, String mode) {
         boolean integrationChanged = connected != active || !equal(transport, mode);
         TunnelService owner = service;
-        connectedProfile = active && owner != null ? owner.runningProfileId() : null;
+        String nextProfile = active && owner != null ? owner.runningProfileId() : null;
+        if (!integrationChanged && equal(state, message) && equal(connectedProfile, nextProfile)) return;
+        connectedProfile = nextProfile;
         connected = active;
         state = message;
         transport = mode;

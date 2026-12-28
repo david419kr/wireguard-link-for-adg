@@ -40,6 +40,8 @@ public final class TunnelService extends VpnService {
     private boolean proxy, foreground, vpnRevoked;
     private volatile boolean destroyed;
     private int retries;
+    private String lastTitle, lastText;
+    private boolean lastActive, lastEnabled;
     private ConnectivityManager connectivity;
     private ConnectivityManager.NetworkCallback networks;
     private final Runnable reconcile = this::reconcile;
@@ -262,23 +264,33 @@ public final class TunnelService extends VpnService {
         TunnelController.update(false, "연결 해제됨", TunnelController.modeKey());
         // Keep a dismissible reconnect action without keeping the service in the foreground.
         if (foreground) { stopForeground(STOP_FOREGROUND_DETACH); foreground = false; }
-        getSystemService(NotificationManager.class).notify(NOTIFICATION, notification());
+        getSystemService(NotificationManager.class).notify(NOTIFICATION, notification(false));
         stopSelf();
     }
-    private void showNotification() {
+    private synchronized void showNotification() {
         if (destroyed) return;
-        startForeground(NOTIFICATION, notification());
+        Notification next = notification(foreground);
+        if (next == null) return;
+        startForeground(NOTIFICATION, next);
         foreground = true;
     }
-    private Notification notification() {
+    private Notification notification(boolean skipUnchanged) {
         Intent open = new Intent().setClassName(this, "com.adguard.vpn.wireguard.MainActivity")
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         PendingIntent action = PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         boolean connected = ConnectionVisuals.active(TunnelController.isConnected(),
                 TunnelController.selectedId(), TunnelController.connectedId());
+        boolean enabled = TunnelController.isEnabled();
+        String title = TunnelController.status();
+        String text = TunnelController.selectedName() + " · " + TunnelController.mode();
+        if (skipUnchanged && connected == lastActive && enabled == lastEnabled
+                && title.equals(lastTitle) && text.equals(lastText)) return null;
+        lastActive = connected;
+        lastEnabled = enabled;
+        lastTitle = title;
+        lastText = text;
         int icon = getResources().getIdentifier(connected ? "ic_shield_status" : "ic_shield_inactive", "drawable", getPackageName());
         if (icon == 0) icon = android.R.drawable.ic_lock_lock;
-        boolean enabled = TunnelController.isEnabled();
         Bundle iconPolicy = new Bundle();
         // One UI must use the stateful small icon instead of the neutral application fallback.
         iconPolicy.putBoolean("android.showSmallIcon", true);
@@ -296,8 +308,8 @@ public final class TunnelService extends VpnService {
                 .setSmallIcon(icon)
                 .addExtras(iconPolicy)
                 .setColor(connected ? 0xff76a645 : 0xffa4a7b0)
-                .setContentTitle(TunnelController.status())
-                .setContentText(TunnelController.selectedName() + " · " + TunnelController.mode())
+                .setContentTitle(title)
+                .setContentText(text)
                 .setContentIntent(action).setOngoing(enabled)
                 .addAction(new Notification.Action.Builder(null, enabled ? UiText.t(this, "연결 해제") : UiText.t(this, "연결"), control).build())
                 .setCategory(Notification.CATEGORY_SERVICE).setOnlyAlertOnce(true).build();

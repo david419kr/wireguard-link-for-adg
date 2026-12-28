@@ -6,7 +6,10 @@ package com.adguard.vpn.wireguard;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.Canvas;
@@ -57,15 +60,15 @@ public final class MainActivity extends Activity {
     private String query = "", rowSignature = "";
     private int pageColor, surface, foreground, secondary, outline;
     private final int accent = 0xff76a645, red = 0xffef5350;
-    private final Runnable poll = new Runnable() {
-        @Override public void run() {
-            if (isFinishing() || isDestroyed()) return;
-            refresh();
-            if (TunnelController.isEnabled() && !TunnelController.isConnected()
-                    && TunnelController.needsVpnPermission(MainActivity.this)) requestVpn();
-            main.postDelayed(this, 1000);
-        }
+    private final BroadcastReceiver stateChanges = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) { refreshState(); }
     };
+
+    private void refreshState() {
+        refresh();
+        if (TunnelController.isEnabled() && !TunnelController.isConnected()
+                && TunnelController.needsVpnPermission(this)) requestVpn();
+    }
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -100,7 +103,7 @@ public final class MainActivity extends Activity {
         search.addTextChangedListener(new TextWatcher() {
             public void beforeTextChanged(CharSequence value, int start, int before, int after) {}
             public void onTextChanged(CharSequence value, int start, int before, int count) {
-                query = value.toString().trim().toLowerCase(Locale.ROOT); refreshRows();
+                query = value.toString().trim().toLowerCase(Locale.ROOT); refresh();
             }
             public void afterTextChanged(Editable value) {}
         });
@@ -153,24 +156,31 @@ public final class MainActivity extends Activity {
         rows = column(); rows.setPadding(0, dp(12), 0, dp(20));
         scroll.addView(rows, new ScrollView.LayoutParams(-1, -2));
         page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-        refresh();
     }
 
     @Override protected void onResume() {
-        super.onResume(); CompatibilityShortcuts.refresh(this); main.removeCallbacks(poll); main.post(poll);
+        super.onResume();
+        CompatibilityShortcuts.refresh(this);
+        IntentFilter filter = new IntentFilter(TunnelController.ACTION_STATE);
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(stateChanges, filter, Context.RECEIVER_NOT_EXPORTED);
+        else registerReceiver(stateChanges, filter);
+        refreshState();
     }
-    @Override protected void onPause() { main.removeCallbacks(poll); super.onPause(); }
+    @Override protected void onPause() { unregisterReceiver(stateChanges); super.onPause(); }
     @Override protected void onDestroy() { main.removeCallbacksAndMessages(null); files.shutdown(); super.onDestroy(); }
 
     private void refresh() {
         if (selected == null) return;
         try {
-            String name = TunnelController.selectedName();
+            List<WireGuardProfile> profiles = store.list();
+            String chosen = TunnelController.selectedId();
+            String name = null;
+            for (WireGuardProfile profile : profiles) if (profile.id.equals(chosen)) name = profile.name;
             selected.setText(name == null || name.isEmpty() ? UiText.t(this, "터널을 선택하세요") : name);
             state.setText(TunnelController.status());
             state.setTextColor(TunnelController.isConnected() ? accent : secondary);
             focusShield.setActive(ConnectionVisuals.active(TunnelController.isConnected(),
-                    TunnelController.selectedId(), TunnelController.connectedId()));
+                    chosen, TunnelController.connectedId()));
             mode.setText(TunnelController.mode());
             boolean enabled = TunnelController.isEnabled();
             if (paintedEnabled == null || paintedEnabled != enabled) {
@@ -181,15 +191,13 @@ public final class MainActivity extends Activity {
             }
             updating = true; integration.setChecked(IntegrationManager.isEnabled()); updating = false;
             integrationStatus.setText(IntegrationManager.status());
-            refreshRows();
+            refreshRows(profiles, chosen);
         } catch (Exception ignored) { showStorageError(); }
     }
 
-    private void refreshRows() {
+    private void refreshRows(List<WireGuardProfile> profiles, String chosen) {
         if (rows == null) return;
         try {
-            List<WireGuardProfile> profiles = store.list();
-            String chosen = TunnelController.selectedId();
             boolean active = ConnectionVisuals.active(TunnelController.isConnected(), chosen, TunnelController.connectedId());
             StringBuilder signature = new StringBuilder(query).append('\n').append(chosen).append(':').append(active);
             for (WireGuardProfile profile : profiles) signature.append('\n').append(profile.id).append(':').append(profile.name);
