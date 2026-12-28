@@ -18,15 +18,23 @@ import android.os.IBinder;
 import android.os.Parcel;
 import android.os.RemoteException;
 import com.adguard.vpn.wireguard.PeerState.Registration;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.LinkedHashSet;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 /** Independent implementation of the observed version-3 AdGuard Binder wire contract. */
 public final class IntegrationManager {
     public static final String ADGUARD = "com.adguard.android";
     public static final String VPN = "com.adguard.vpn";
     private static final String LISTENER = "com.adguard.kit.integration.MegazordListener";
-    private static final ExecutorService EVENTS = Executors.newSingleThreadExecutor();
+    // One serial drain per registration. One stalled old Binder can occupy a worker
+    // without blocking its replacement. Only the current registration may queue.
+    private static final ThreadPoolExecutor EVENTS = new ThreadPoolExecutor(2, 2, 0L,
+            TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(1));
+    private enum Event { REGISTER, RETRY, SETTINGS, STATE, SIGNAL_SETTINGS, SIGNAL_STATE }
+    private static final LinkedHashSet<Event> pending = new LinkedHashSet<>();
+    private static Runnable drain;
     private static final Object READY = new Object();
     private static Context context;
     private static SharedPreferences preferences;
@@ -63,7 +71,8 @@ public final class IntegrationManager {
             @Override public void onReceive(Context ignored, Intent intent) {
                 if (intent != null && "synchronize".equals(intent.getAction())) {
                     ensureConnection();
-                    EVENTS.execute(() -> { synchronize((byte) 0); synchronize((byte) 1); });
+                    enqueue(Event.SETTINGS);
+                    enqueue(Event.STATE);
                 }
             }
         };
@@ -83,7 +92,7 @@ public final class IntegrationManager {
             // first state on the service's backoff, even during a startup burst.
             Registration<IBinder> current = listener();
             if (!initialBurst && current != null) {
-                queryInitialState(current, false);
+                enqueue(Event.RETRY);
                 return;
             }
             if (startupPending || !installed()) return;
@@ -153,10 +162,8 @@ public final class IntegrationManager {
         if (enabled) ensureConnection();
         synchronized (READY) { READY.notifyAll(); }
         TunnelController.onIntegrationChanged();
-        EVENTS.execute(() -> {
-            synchronize((byte) 0);
-            signalPeer((byte) 1);
-        });
+        enqueue(Event.SETTINGS);
+        enqueue(Event.SIGNAL_STATE);
     }
 
     public static String status() {
@@ -168,7 +175,7 @@ public final class IntegrationManager {
 
     public static void notifyStateChanged() {
         if (context == null) return;
-        EVENTS.execute(() -> signalPeer((byte) 1));
+        enqueue(Event.SIGNAL_STATE);
     }
 
     /** Called only after MegazordService has checked the caller UID. */
@@ -185,26 +192,65 @@ public final class IntegrationManager {
             try { binder.linkToDeath(death, 0); }
             catch (RemoteException gone) { return false; }
             IBinder.DeathRecipient previousDeath = listenerDeath;
+            discardQueuedEvents();
             PEER.attach(next);
             listenerDeath = death;
             unlink(current, previousDeath);
-            queryInitialState(next, true);
+            enqueue(Event.REGISTER);
         }
         TunnelController.onIntegrationChanged();
         android.util.Log.i("WireGuardIntegration", "AdG listener registered");
         return true;
     }
 
-    private static void queryInitialState(Registration<IBinder> expected, boolean onRegister) {
-        if (!PEER.beginInitialQuery(expected)) return;
-        EVENTS.execute(() -> {
-            try {
-                if (onRegister) synchronize(expected, (byte) 0);
-                if (!PEER.ready() && (onRegister || isEnabled())) synchronize(expected, (byte) 1);
-            } finally {
-                PEER.endInitialQuery(expected);
+    private static synchronized void enqueue(Event event) {
+        Registration<IBinder> expected = listener();
+        if (expected == null) return;
+        if (event == Event.RETRY && (PEER.ready() || PEER.querying() || pending.contains(Event.REGISTER))) return;
+        pending.add(event);
+        if (drain != null) return;
+        drain = () -> drainEvents(expected);
+        EVENTS.execute(drain);
+    }
+
+    private static void discardQueuedEvents() {
+        if (drain != null) EVENTS.remove(drain);
+        drain = null;
+        pending.clear();
+    }
+
+    private static void drainEvents(Registration<IBinder> expected) {
+        while (true) {
+            Event event;
+            boolean initial;
+            synchronized (IntegrationManager.class) {
+                if (!PEER.current(expected)) return;
+                if (pending.isEmpty()) { drain = null; return; }
+                event = pending.iterator().next();
+                pending.remove(event);
+                initial = event == Event.REGISTER || event == Event.RETRY;
+                if (initial && !PEER.beginInitialQuery(expected)) continue;
             }
-        });
+            try {
+                switch (event) {
+                    case REGISTER:
+                        synchronize(expected, (byte) 0);
+                        if (!PEER.ready()) synchronize(expected, (byte) 1);
+                        break;
+                    case RETRY:
+                        if (isEnabled() && !PEER.ready()) synchronize(expected, (byte) 1);
+                        break;
+                    case SETTINGS: synchronize(expected, (byte) 0); break;
+                    case STATE: synchronize(expected, (byte) 1); break;
+                    case SIGNAL_SETTINGS: signalPeer(expected, (byte) 0); break;
+                    case SIGNAL_STATE: signalPeer(expected, (byte) 1); break;
+                }
+            } catch (RuntimeException failure) {
+                android.util.Log.w("WireGuardIntegration", "Peer event failed: " + failure.getClass().getSimpleName());
+            } finally {
+                if (initial) PEER.endInitialQuery(expected);
+            }
+        }
     }
 
     public static boolean unregister(String caller, IBinder binder) {
@@ -229,9 +275,9 @@ public final class IntegrationManager {
     public static void peerDataChanged(String caller, byte query) {
         if (!known(query)) return;
         if (VPN.equals(caller)) {
-            EVENTS.execute(() -> signalPeer(query));
+            enqueue(query == 0 ? Event.SIGNAL_SETTINGS : Event.SIGNAL_STATE);
         } else if (ADGUARD.equals(caller)) {
-            EVENTS.execute(() -> synchronize(query));
+            enqueue(query == 0 ? Event.SETTINGS : Event.STATE);
         }
     }
 
@@ -259,6 +305,7 @@ public final class IntegrationManager {
     private static void clearListener() {
         Registration<IBinder> current = listener();
         if (!PEER.detach(current)) return;
+        discardQueuedEvents();
         unlink(current, listenerDeath);
         listenerDeath = null;
     }
@@ -361,9 +408,8 @@ public final class IntegrationManager {
         } finally { request.recycle(); reply.recycle(); }
     }
 
-    private static void signalPeer(byte query) {
-        Registration<IBinder> peer = listener();
-        if (peer == null) return;
+    private static void signalPeer(Registration<IBinder> peer, byte query) {
+        if (!PEER.current(peer)) return;
         Parcel request = Parcel.obtain(), reply = Parcel.obtain();
         try {
             request.writeInterfaceToken(LISTENER);

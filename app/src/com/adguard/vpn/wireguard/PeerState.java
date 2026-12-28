@@ -50,6 +50,7 @@ final class PeerState<T> {
         working = active;
         return changed ? Update.CHANGED : Update.UNCHANGED;
     }
+    synchronized boolean querying() { return querying; }
     synchronized boolean ready() { return ready; }
     synchronized boolean working() { return ready && working; }
 }
