@@ -281,7 +281,13 @@ public final class ProfileStore {
             List<WireGuardProfile> existing = profiles(state);
             // Imports are normalized by validate(), while the editor preserves raw text.
             Set<String> known = new HashSet<>();
-            for (WireGuardProfile prior : existing) known.add(prior.parsed().toWgQuickString());
+            for (WireGuardProfile prior : existing) {
+                try { known.add(prior.parsed().toWgQuickString()); }
+                catch (InvalidProfile legacy) {
+                    // An older stored profile must not prevent validation of new input.
+                    known.add(prior.config);
+                }
+            }
             for (WireGuardProfile candidate : incoming) {
                 if (!known.add(candidate.config)) continue;
                 if (existing.size() >= MAX_PROFILES) throw new InvalidProfile(UiText.t("최대 256개 터널까지 저장할 수 있습니다."));

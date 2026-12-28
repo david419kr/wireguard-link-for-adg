@@ -175,6 +175,21 @@ public final class IntegrationChecks extends Instrumentation {
         }
         List<WireGuardProfile> saved = new ProfileStore(getTargetContext()).list();
         check(saved.size() == 5 && saved.get(0).config.equals(raw), "failure changed stored profiles");
+
+        // Simulate a previously accepted profile that the current parser cannot read.
+        java.lang.reflect.Method read = ProfileStore.class.getDeclaredMethod("read");
+        java.lang.reflect.Method write = ProfileStore.class.getDeclaredMethod("write", org.json.JSONObject.class);
+        read.setAccessible(true);
+        write.setAccessible(true);
+        org.json.JSONObject snapshot = (org.json.JSONObject) read.invoke(store);
+        String legacy = "[Interface]\nUnknownLegacyOption = old";
+        snapshot.getJSONArray("profiles").getJSONObject(0).put("config", legacy);
+        write.invoke(store, snapshot);
+        check(load(store, "stored.zip").size() == 1, "legacy profile blocked new import");
+        saved = new ProfileStore(getTargetContext()).list();
+        check(saved.size() == 6 && saved.get(0).id.equals(p.id) && saved.get(0).config.equals(legacy),
+                "legacy profile was overwritten");
+        check(load(store, "same.conf").isEmpty(), "duplicate check lost after legacy import");
     }
 
     @Override public void onCreate(Bundle args) { super.onCreate(args); start(); }
