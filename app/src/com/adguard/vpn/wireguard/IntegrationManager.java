@@ -167,8 +167,11 @@ public final class IntegrationManager {
     }
 
     public static void setEnabled(boolean enabled) {
-        if (preferences == null) return;
-        preferences.edit().putBoolean("enabled", enabled).putLong("changed", System.currentTimeMillis()).apply();
+        synchronized (IntegrationManager.class) {
+            if (preferences == null) return;
+            preferences.edit().putBoolean("enabled", enabled).putLong("changed", System.currentTimeMillis()).apply();
+            if (!enabled) cancelRefresh();
+        }
         if (enabled) ensureConnection();
         synchronized (READY) { READY.notifyAll(); }
         TunnelController.onIntegrationChanged();
@@ -413,6 +416,7 @@ public final class IntegrationManager {
                 if (stamp == 0) stamp = System.currentTimeMillis();
                 changed |= isEnabled() != enabled;
                 preferences.edit().putBoolean("enabled", enabled).putLong("changed", stamp).apply();
+                if (!enabled) cancelRefresh();
                 local.putBoolean("integration_enabled", enabled);
                 local.putLong("integration_sync_last_time", stamp);
                 remote.putBoolean("integration_enabled", enabled);
