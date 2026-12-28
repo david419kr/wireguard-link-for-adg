@@ -36,6 +36,9 @@ public final class IntegrationManager {
     private enum Event { REGISTER, RETRY, SETTINGS, STATE, SIGNAL_SETTINGS, SIGNAL_STATE }
     private static final LinkedHashSet<Event> pending = new LinkedHashSet<>();
     private static Runnable drain;
+    private static Runnable refreshRetry;
+    private static int refreshAttempts;
+    private static final int MAX_REFRESH_RETRIES = 3;
     private static final Object READY = new Object();
     private static Context context;
     private static SharedPreferences preferences;
@@ -98,7 +101,7 @@ public final class IntegrationManager {
             // A registered listener ignores wake-up broadcasts. Retry its missing
             // first state on the service's backoff, even during a startup burst.
             Registration<IBinder> current = listener();
-            if (!initialBurst && current != null) {
+            if (current != null && (!initialBurst || (PEER.ready() && PEER.needsQuery()))) {
                 enqueue(Event.RETRY);
                 return;
             }
@@ -214,14 +217,41 @@ public final class IntegrationManager {
     private static synchronized void enqueue(Event event) {
         Registration<IBinder> expected = listener();
         if (expected == null) return;
-        if (event == Event.RETRY && (PEER.ready() || PEER.querying() || pending.contains(Event.REGISTER))) return;
+        if (event == Event.STATE) cancelRefresh();
+        if (event == Event.RETRY && (!PEER.needsQuery() || pending.contains(Event.STATE)
+                || pending.contains(Event.REGISTER) || (!PEER.ready() && PEER.querying()))) return;
         pending.add(event);
         if (drain != null) return;
         drain = () -> drainEvents(expected);
         EVENTS.execute(drain);
     }
 
+    // Called under the manager monitor. Initial readiness is retried by the
+    // service. A failed refresh of a running tunnel has its own bounded budget.
+    private static synchronized void missedState(Registration<IBinder> expected, long sequence) {
+        if (!PEER.missedUpdate(expected, sequence) || !isEnabled() || refreshRetry != null
+                || refreshAttempts >= MAX_REFRESH_RETRIES || pending.contains(Event.STATE)) return;
+        refreshRetry = new Runnable() {
+            @Override public void run() {
+                synchronized (IntegrationManager.class) {
+                    if (refreshRetry != this) return;
+                    refreshRetry = null;
+                    if (PEER.current(expected) && isEnabled()) enqueue(Event.RETRY);
+                }
+            }
+        };
+        STARTUP.postDelayed(refreshRetry, RecoveryPolicy.retryDelay(refreshAttempts++));
+    }
+
+    private static void cancelRefresh() {
+        if (refreshRetry != null) STARTUP.removeCallbacks(refreshRetry);
+        refreshRetry = null;
+        refreshAttempts = 0;
+        pending.remove(Event.RETRY);
+    }
+
     private static void discardQueuedEvents() {
+        cancelRefresh();
         if (drain != null) EVENTS.remove(drain);
         drain = null;
         pending.clear();
@@ -230,16 +260,16 @@ public final class IntegrationManager {
     private static void drainEvents(Registration<IBinder> expected) {
         while (true) {
             Event event;
-            boolean initial;
+            boolean querying;
             synchronized (IntegrationManager.class) {
                 if (!PEER.current(expected)) return;
                 if (pending.isEmpty()) { drain = null; return; }
                 event = pending.iterator().next();
                 pending.remove(event);
-                initial = (event == Event.REGISTER || event == Event.RETRY) && PEER.beginInitialQuery(expected);
+                querying = (event == Event.REGISTER || event == Event.RETRY) && PEER.beginQuery(expected);
                 // A synchronous callback may already have supplied state. Registration
                 // still needs to synchronize preferences in that case.
-                if (event == Event.RETRY && !initial) continue;
+                if (event == Event.RETRY && !querying) continue;
             }
             try {
                 switch (event) {
@@ -248,7 +278,7 @@ public final class IntegrationManager {
                         if (!PEER.ready()) synchronize(expected, (byte) 1);
                         break;
                     case RETRY:
-                        if (isEnabled() && !PEER.ready()) synchronize(expected, (byte) 1);
+                        if (isEnabled() && PEER.needsQuery()) synchronize(expected, (byte) 1);
                         break;
                     case SETTINGS: synchronize(expected, (byte) 0); break;
                     case STATE: synchronize(expected, (byte) 1); break;
@@ -258,7 +288,7 @@ public final class IntegrationManager {
             } catch (RuntimeException failure) {
                 android.util.Log.w("WireGuardIntegration", "Peer event failed: " + failure.getClass().getSimpleName());
             } finally {
-                if (initial) PEER.endInitialQuery(expected);
+                if (querying) PEER.endQuery(expected);
             }
         }
     }
@@ -361,15 +391,17 @@ public final class IntegrationManager {
         if (!PEER.current(expected)) return new Bundle();
         long sequence = query == 1 ? PEER.beginRequest(expected) : 0;
         Bundle remote = requestPeer(expected, query, sequence);
+        boolean hasState = query == 1 && remote.get("is_core_functionality_working") instanceof Boolean;
+        if (query == 1 && !hasState) missedState(expected, sequence);
         if (remote.isEmpty() || !PEER.currentReply(expected, sequence)) return new Bundle();
         Bundle local = localBundle(query);
         boolean changed = false;
-        boolean hasState = query == 1 && remote.get("is_core_functionality_working") instanceof Boolean;
         synchronized (IntegrationManager.class) {
             if (!PEER.currentReply(expected, sequence)) return new Bundle();
             if (hasState) {
                 PeerState.Update update = PEER.update(expected, sequence, remote.getBoolean("is_core_functionality_working"));
                 if (update == PeerState.Update.STALE) return new Bundle();
+                if (!PEER.needsQuery()) cancelRefresh();
                 changed = update == PeerState.Update.CHANGED;
             }
             if (remote.containsKey("integration_sync_last_time")) {

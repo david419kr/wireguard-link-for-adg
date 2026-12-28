@@ -37,36 +37,36 @@ public final class RecoveryTest {
         check(!peer.ready() && !peer.working());
         PeerState.Registration<Object> oldPeer = peer.attach(new PeerState.Registration<>(binder));
         check(!peer.ready());
-        check(peer.beginInitialQuery(oldPeer));
-        check(!peer.beginInitialQuery(oldPeer));
-        peer.endInitialQuery(oldPeer); // Empty or incomplete reply leaves readiness unknown.
-        check(!peer.ready() && peer.beginInitialQuery(oldPeer));
+        check(peer.beginQuery(oldPeer));
+        check(!peer.beginQuery(oldPeer));
+        peer.endQuery(oldPeer); // Empty or incomplete reply leaves readiness unknown.
+        check(!peer.ready() && peer.beginQuery(oldPeer));
         check(peer.update(oldPeer, peer.beginRequest(oldPeer), true) == Update.CHANGED && peer.ready() && peer.working());
-        peer.endInitialQuery(oldPeer);
-        check(!peer.beginInitialQuery(oldPeer));
+        peer.endQuery(oldPeer);
+        check(!peer.beginQuery(oldPeer));
         check(peer.detach(oldPeer) && !peer.ready() && !peer.working());
         check(peer.update(oldPeer, 2, true) == Update.STALE);
         PeerState.Registration<Object> nextPeer = peer.attach(new PeerState.Registration<>(new Object()));
-        check(peer.beginInitialQuery(nextPeer));
-        peer.endInitialQuery(oldPeer);
-        check(!peer.beginInitialQuery(nextPeer));
+        check(peer.beginQuery(nextPeer));
+        peer.endQuery(oldPeer);
+        check(!peer.beginQuery(nextPeer));
         check(!peer.detach(oldPeer));
         check(peer.update(oldPeer, 2, false) == Update.STALE && !peer.ready());
         check(peer.update(nextPeer, peer.beginRequest(nextPeer), false) == Update.CHANGED && peer.ready() && !peer.working());
         // Unregister and re-register the same Binder while its first query is blocked.
         for (boolean stale : new boolean[]{false, true}) {
             PeerState.Registration<Object> first = peer.attach(new PeerState.Registration<>(binder));
-            check(peer.beginInitialQuery(first));
+            check(peer.beginQuery(first));
             long pending = peer.beginRequest(first);
             check(peer.detach(first));
             PeerState.Registration<Object> second = peer.attach(new PeerState.Registration<>(binder));
-            check(peer.beginInitialQuery(second));
+            check(peer.beginQuery(second));
             check(peer.update(first, pending, stale) == Update.STALE && !peer.ready() && !peer.working());
-            peer.endInitialQuery(first);
-            check(!peer.beginInitialQuery(second));
+            peer.endQuery(first);
+            check(!peer.beginQuery(second));
             check(!peer.detach(first) && peer.current(second));
             check(peer.update(second, peer.beginRequest(second), !stale) == Update.CHANGED && peer.ready() && peer.working() == !stale);
-            peer.endInitialQuery(second);
+            peer.endQuery(second);
             check(peer.update(first, pending, stale) == Update.STALE && peer.working() == !stale);
         }
         // A late first response or retry cannot overwrite a newer valid state.
@@ -81,6 +81,16 @@ public final class RecoveryTest {
             check(peer.update(active, peer.beginRequest(active), true) == Update.UNCHANGED);
             check(peer.update(active, pending, false) == Update.STALE && peer.working());
         }
+        PeerState.Registration<Object> live = peer.attach(new PeerState.Registration<>(binder));
+        peer.update(live, peer.beginRequest(live), true);
+        long older = peer.beginRequest(live);
+        check(peer.missedUpdate(live, peer.beginRequest(live)));
+        check(peer.ready() && peer.working() && peer.needsQuery());
+        check(peer.update(live, older, true) == Update.UNCHANGED && peer.needsQuery());
+        check(peer.beginQuery(live) && !peer.beginQuery(live));
+        check(peer.update(live, peer.beginRequest(live), false) == Update.CHANGED);
+        peer.endQuery(live);
+        check(!peer.needsQuery() && !peer.working() && !peer.missedUpdate(live, older));
         String key = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=";
         Config config = Config.parse(new BufferedReader(new StringReader("[Interface]\nPrivateKey = " + key
                 + "\nAddress = 10.99.0.2/32\n[Peer]\nPublicKey = " + key

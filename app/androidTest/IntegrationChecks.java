@@ -29,7 +29,7 @@ public final class IntegrationChecks extends Instrumentation {
         if (!ok) throw new AssertionError(label);
     }
 
-    private static final class Peer extends Binder {
+    private static class Peer extends Binder {
         final CountDownLatch started = new CountDownLatch(1), release = new CountDownLatch(1);
         final Semaphore signals = new Semaphore(0);
         final AtomicInteger calls = new AtomicInteger();
@@ -50,14 +50,20 @@ public final class IntegrationChecks extends Instrumentation {
                         try { check(release.await(10, TimeUnit.SECONDS), "stuck test peer"); }
                         catch (InterruptedException e) { throw new AssertionError(e); }
                     }
-                    // Empty before the delayed response, inactive when delayed, active afterward.
-                    if (n >= blockAt) result.putBoolean("is_core_functionality_working", n != blockAt);
+                    result = response(n);
                 }
                 reply.writeInt(1);
                 result.writeToParcel(reply, 0);
             } else if (code == 2 && query == 0) signals.release();
             else if (code == 3) reply.writeInt(0);
             return true;
+        }
+
+        Bundle response(int n) {
+            // Empty before the delayed response, inactive when delayed, active afterward.
+            Bundle result = new Bundle();
+            if (n >= blockAt) result.putBoolean("is_core_functionality_working", n != blockAt);
+            return result;
         }
 
         void drain() throws Exception {
@@ -86,6 +92,34 @@ public final class IntegrationChecks extends Instrumentation {
             peer.release.countDown();
             IntegrationManager.unregister(APP, peer);
         }
+    }
+
+    private static void failedChange() throws Exception {
+        CountDownLatch recovered = new CountDownLatch(1);
+        Peer peer = new Peer(0) {
+            @Override Bundle response(int n) {
+                if (n == 2) return new Bundle();
+                Bundle result = new Bundle();
+                if (n == 3) result.putString("is_core_functionality_working", "invalid");
+                else result.putBoolean("is_core_functionality_working", n == 1);
+                if (n == 4) recovered.countDown();
+                return result;
+            }
+        };
+        check(IntegrationManager.register(APP, peer), "change listener");
+        try {
+            peer.drain();
+            check(IntegrationManager.isAdGuardWorking(), "initial active state");
+            IntegrationManager.peerDataChanged(APP, (byte) 1);
+            peer.drain();
+            check(IntegrationManager.isAdGuardWorking(), "invalid reply changed the active mode");
+            check(recovered.await(7, TimeUnit.SECONDS), "no autonomous refresh");
+            peer.drain();
+            check(!IntegrationManager.isAdGuardWorking(), "new protection state missing");
+            IntegrationManager.ensureConnection(false);
+            peer.drain();
+            check(peer.calls.get() == 4, "unnecessary refresh after recovery");
+        } finally { IntegrationManager.unregister(APP, peer); }
     }
 
     private static void replacement() throws Exception {
@@ -149,6 +183,7 @@ public final class IntegrationChecks extends Instrumentation {
         try {
             reversedReplies(1);
             reversedReplies(2);
+            failedChange();
             replacement();
             result.putString("binder", "passed");
             imports();

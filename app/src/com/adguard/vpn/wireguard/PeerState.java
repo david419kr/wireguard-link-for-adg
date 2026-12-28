@@ -7,7 +7,7 @@ final class PeerState<T> {
     // A binder may be registered again while callbacks from its previous use are still in flight.
     static final class Registration<T> {
         final T binder;
-        private long issued, applied;
+        private long issued, applied, missing;
         Registration(T binder) { this.binder = binder; }
     }
 
@@ -26,12 +26,21 @@ final class PeerState<T> {
         peer = null; ready = working = querying = false;
         return true;
     }
-    synchronized boolean beginInitialQuery(Registration<T> value) {
-        if (!current(value) || ready || querying) return false;
+    // Keep the last verified mode while a later change notification is unresolved.
+    synchronized boolean needsQuery() {
+        return peer != null && (!ready || peer.missing > peer.applied);
+    }
+    synchronized boolean missedUpdate(Registration<T> value, long sequence) {
+        if (!current(value) || !ready || sequence <= value.applied || sequence <= value.missing) return false;
+        value.missing = sequence;
+        return true;
+    }
+    synchronized boolean beginQuery(Registration<T> value) {
+        if (!current(value) || !needsQuery() || querying) return false;
         querying = true;
         return true;
     }
-    synchronized void endInitialQuery(Registration<T> value) {
+    synchronized void endQuery(Registration<T> value) {
         if (current(value)) querying = false;
     }
     enum Update { STALE, UNCHANGED, CHANGED }
