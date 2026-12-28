@@ -161,5 +161,10 @@
   "최근 핸드셰이크 · %s": "Last handshake · %s",
   "누적 %s": "Total %s",
   "다운로드 %s": "Download %s",
-  "업로드 %s": "Upload %s"
+  "업로드 %s": "Upload %s",
+  "개인키(PrivateKey)가 없거나 형식이 올바르지 않습니다.": "PrivateKey is missing or has an invalid format.",
+  "공개키(PublicKey)가 없거나 형식이 올바르지 않습니다.": "PublicKey is missing or has an invalid format.",
+  "사전 공유 키(PresharedKey) 형식이 올바르지 않습니다.": "PresharedKey has an invalid format.",
+  "지원하지 않는 WireGuard 설정 항목이 있습니다.": "This WireGuard configuration contains an unsupported field or section.",
+  "ZIP을 읽을 수 없습니다. 압축을 풀고 .conf 파일을 선택해 주세요.": "Unable to read the ZIP. Extract it and choose a .conf file."
 }

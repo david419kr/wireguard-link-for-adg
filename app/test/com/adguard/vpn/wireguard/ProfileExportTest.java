@@ -24,6 +24,16 @@ public final class ProfileExportTest {
     private static int checks;
 
     public static void main(String[] args) throws Exception {
+        for (String key : new String[]{"PrivateKey", "PublicKey"}) {
+            String invalid = CONFIG.replaceFirst(key + " = [^\\n]+", key + " = sensitive-invalid-value");
+            try {
+                ProfileStore.decodeImport(invalid.getBytes(StandardCharsets.UTF_8), "masked.conf");
+                throw new AssertionError("Invalid key accepted");
+            } catch (InvalidProfile expected) {
+                check(expected.getMessage().contains(key) && !expected.getMessage().contains("sensitive-invalid-value")
+                        && expected.getCause() == null, "safe key-specific diagnostic");
+            }
+        }
         List<WireGuardProfile> normal = Arrays.asList(profile("first"), profile("두 번째"));
         List<WireGuardProfile> roundtrip = ProfileStore.decodeImport(ProfileStore.encodeExport(normal), "export.zip");
         check(roundtrip.size() == normal.size(), "roundtrip count");

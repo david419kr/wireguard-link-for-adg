@@ -97,7 +97,7 @@ public final class ProfileStore {
     }
 
     public List<WireGuardProfile> importText(String name, String config) throws IOException {
-        if (config == null) throw new IOException(UiText.t("설정이 비어 있습니다."));
+        if (config == null) throw new InvalidProfile(UiText.t("설정이 비어 있습니다."));
         return commit(Collections.singletonList(validate(name, config.getBytes(StandardCharsets.UTF_8))));
     }
 
@@ -109,7 +109,7 @@ public final class ProfileStore {
         } catch (Exception ignored) { }
         byte[] bytes;
         try (InputStream stream = context.getContentResolver().openInputStream(uri)) {
-            if (stream == null) throw new IOException(UiText.t("파일을 열 수 없습니다."));
+            if (stream == null) throw new InvalidProfile(UiText.t("파일을 열 수 없습니다."));
             bytes = readBounded(stream, qrImage ? MAX_IMAGE : MAX_ARCHIVE);
         }
         if (qrImage) return importText(name, decodeImage(bytes));
@@ -162,9 +162,9 @@ public final class ProfileStore {
         if (name.isEmpty()) throw new IOException(UiText.t("이름을 입력해 주세요."));
         if (name.length() > 80) throw new IOException(UiText.t("이름은 80자 이하로 입력해 주세요."));
         if (name.matches("(?s).*[\\p{Cntrl}].*")) throw new IOException(UiText.t("이름에 제어 문자를 사용할 수 없습니다."));
-        if (config == null || config.isEmpty()) throw new IOException(UiText.t("설정이 비어 있습니다."));
+        if (config == null || config.isEmpty()) throw new InvalidProfile(UiText.t("설정이 비어 있습니다."));
         if (config.length() > MAX_CONFIG || config.getBytes(StandardCharsets.UTF_8).length > MAX_CONFIG)
-            throw new IOException(UiText.t("설정 파일 크기가 올바르지 않습니다."));
+            throw new InvalidProfile(UiText.t("설정 파일 크기가 올바르지 않습니다."));
         if (config.startsWith("\uFEFF")) config = config.substring(1);
         WireGuardProfile result = new WireGuardProfile(previous.id, name, config);
         result.parsed();
@@ -207,7 +207,7 @@ public final class ProfileStore {
 
     // Package-visible so malformed/oversized ZIP imports are tested without device access.
     static List<WireGuardProfile> decodeImport(byte[] bytes, String name) throws IOException {
-        if (bytes.length > MAX_ARCHIVE) throw new IOException(UiText.t("가져올 파일이 너무 큽니다."));
+        if (bytes.length > MAX_ARCHIVE) throw new InvalidProfile(UiText.t("가져올 파일이 너무 큽니다."));
         List<WireGuardProfile> result = new ArrayList<>();
         boolean zipName = name != null && name.toLowerCase(Locale.ROOT).endsWith(".zip");
         boolean zipHeader = bytes.length >= 4 && bytes[0] == 'P' && bytes[1] == 'K';
@@ -217,31 +217,31 @@ public final class ProfileStore {
             try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(bytes))) {
                 ZipEntry entry;
                 while ((entry = zip.getNextEntry()) != null) {
-                    if (++entries > MAX_ENTRIES) throw new IOException(UiText.t("ZIP 항목이 너무 많습니다."));
+                    if (++entries > MAX_ENTRIES) throw new InvalidProfile(UiText.t("ZIP 항목이 너무 많습니다."));
                     // Android reports an unknown length instead of throwing for this ZIP variant.
                     if (entry.getMethod() == ZipEntry.STORED && entry.getSize() < 0)
                         throw new ZipException("Unknown stored entry size");
                     byte[] data = readBounded(zip, MAX_CONFIG);
                     total += data.length;
-                    if (total > MAX_ARCHIVE) throw new IOException(UiText.t("ZIP의 압축 해제 크기가 너무 큽니다."));
+                    if (total > MAX_ARCHIVE) throw new InvalidProfile(UiText.t("ZIP의 압축 해제 크기가 너무 큽니다."));
                     if (!entry.isDirectory() && entry.getName().toLowerCase(Locale.ROOT).endsWith(".conf")) {
                         result.add(validate(entry.getName(), data));
                     }
                     zip.closeEntry();
                 }
             }
-            if (result.isEmpty()) throw new IOException(UiText.t("ZIP에서 .conf 터널을 찾지 못했습니다."));
+            if (result.isEmpty()) throw new InvalidProfile(UiText.t("ZIP에서 .conf 터널을 찾지 못했습니다."));
         } else result.add(validate(name, bytes));
         return result;
     }
 
     private static WireGuardProfile validate(String name, byte[] bytes) throws IOException {
-        if (bytes.length == 0 || bytes.length > MAX_CONFIG) throw new IOException(UiText.t("설정 파일 크기가 올바르지 않습니다."));
+        if (bytes.length == 0 || bytes.length > MAX_CONFIG) throw new InvalidProfile(UiText.t("설정 파일 크기가 올바르지 않습니다."));
         String text;
         try {
             text = StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
                     .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString();
-        } catch (Exception ignored) { throw new IOException(UiText.t("UTF-8 설정 파일이 필요합니다.")); }
+        } catch (Exception ignored) { throw new InvalidProfile(UiText.t("UTF-8 설정 파일이 필요합니다.")); }
         if (text.startsWith("\uFEFF")) text = text.substring(1);
         WireGuardProfile candidate = new WireGuardProfile(UUID.randomUUID().toString(), cleanName(name), text);
         return new WireGuardProfile(candidate.id, candidate.name, candidate.parsed().toWgQuickString());
@@ -264,7 +264,7 @@ public final class ProfileStore {
                 boolean duplicate = false;
                 for (WireGuardProfile prior : existing) if (prior.config.equals(candidate.config)) duplicate = true;
                 if (duplicate) continue;
-                if (existing.size() >= MAX_PROFILES) throw new IOException(UiText.t("최대 256개 터널까지 저장할 수 있습니다."));
+                if (existing.size() >= MAX_PROFILES) throw new InvalidProfile(UiText.t("최대 256개 터널까지 저장할 수 있습니다."));
                 String name = candidate.name;
                 int suffix = 2;
                 while (containsName(existing, name)) name = candidate.name + " (" + suffix++ + ")";
@@ -359,7 +359,7 @@ public final class ProfileStore {
         byte[] buffer = new byte[8192];
         int count;
         while ((count = input.read(buffer)) != -1) {
-            if (output.size() > limit - count) throw new IOException(UiText.t("가져올 데이터가 너무 큽니다."));
+            if (output.size() > limit - count) throw new InvalidProfile(UiText.t("가져올 데이터가 너무 큽니다."));
             output.write(buffer, 0, count);
         }
         return output.toByteArray();
@@ -369,13 +369,13 @@ public final class ProfileStore {
         BitmapFactory.Options options = new BitmapFactory.Options();
         options.inJustDecodeBounds = true;
         BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
-        if (options.outWidth < 1 || options.outHeight < 1) throw new IOException(UiText.t("이미지를 읽을 수 없습니다."));
+        if (options.outWidth < 1 || options.outHeight < 1) throw new InvalidProfile(UiText.t("이미지를 읽을 수 없습니다."));
         options.inSampleSize = 1;
         while (Math.max(options.outWidth, options.outHeight) / options.inSampleSize > 2048) options.inSampleSize *= 2;
         options.inJustDecodeBounds = false;
         options.inPreferredConfig = Bitmap.Config.ARGB_8888;
         Bitmap bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
-        if (bitmap == null) throw new IOException(UiText.t("이미지를 읽을 수 없습니다."));
+        if (bitmap == null) throw new InvalidProfile(UiText.t("이미지를 읽을 수 없습니다."));
         try {
             int width = bitmap.getWidth(), height = bitmap.getHeight();
             int[] pixels = new int[width * height];
@@ -388,7 +388,7 @@ public final class ProfileStore {
             try { return reader.decode(new BinaryBitmap(new HybridBinarizer(source)), hints).getText(); }
             catch (Exception ignored) {
                 try { return reader.decode(new BinaryBitmap(new HybridBinarizer(source.invert())), hints).getText(); }
-                catch (Exception alsoIgnored) { throw new IOException(UiText.t("이미지에서 WireGuard QR 코드를 찾지 못했습니다.")); }
+                catch (Exception alsoIgnored) { throw new InvalidProfile(UiText.t("이미지에서 WireGuard QR 코드를 찾지 못했습니다.")); }
             }
         } finally { bitmap.recycle(); }
     }

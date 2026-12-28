@@ -440,6 +440,11 @@ public final class MainActivity extends Activity {
                     List<WireGuardProfile> imported = request == CAMERA ? store.importText(UiText.t(this, "QR 터널"), qr) : store.importUri(uri, request == IMAGE);
                     outcome = imported.isEmpty() ? UiText.t(this, "이미 가져온 터널입니다.") : UiText.format(this, "%d개 터널을 가져왔습니다.", imported.size());
                 }
+            } catch (InvalidProfile invalid) {
+                outcome = invalid.getMessage();
+            } catch (java.util.zip.ZipException invalid) {
+                outcome = request == EXPORT ? UiText.t(this, "ZIP을 저장하지 못했습니다. 저장 공간과 파일 접근 권한을 확인해 주세요.")
+                        : UiText.t(this, "ZIP을 읽을 수 없습니다. 압축을 풀고 .conf 파일을 선택해 주세요.");
             } catch (Exception ignored) {
                 outcome = request == EXPORT ? UiText.t(this, "ZIP을 저장하지 못했습니다. 저장 공간과 파일 접근 권한을 확인해 주세요.") : UiText.t(this, "가져오지 못했습니다. 올바른 WireGuard 설정·ZIP·QR인지 확인해 주세요. 기존 터널은 유지됩니다.");
             }
