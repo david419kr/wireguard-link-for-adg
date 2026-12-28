@@ -11,10 +11,10 @@ import android.content.Intent;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
-import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.NetworkRequest;
 import android.net.VpnService;
+import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.ParcelFileDescriptor;
@@ -68,7 +68,7 @@ public final class TunnelService extends VpnService {
     private String lastTitle, lastText;
     private boolean lastActive, lastEnabled;
     private ConnectivityManager connectivity;
-    private ConnectivityManager.NetworkCallback networks;
+    private ConnectivityManager.NetworkCallback networks, legacyNetworks;
     private static final int RECONCILE_NOW = 1;
     private final Runnable retry = this::reconcile;
     private final Runnable refreshNetwork = this::refreshNetwork;
@@ -94,15 +94,25 @@ public final class TunnelService extends VpnService {
         NotificationManager manager = getSystemService(NotificationManager.class);
         manager.createNotificationChannel(new NotificationChannel(CHANNEL, UiText.t(this, "WireGuard 연결"), NotificationManager.IMPORTANCE_LOW));
         connectivity = getSystemService(ConnectivityManager.class);
-        networks = new ConnectivityManager.NetworkCallback() {
-            @Override public void onAvailable(Network network) { rebindSoon(); }
-            @Override public void onLost(Network network) { rebindSoon(); }
-        };
+        NetworkRequest physical = new NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build();
+        Handler callbacks = new Handler(getMainLooper());
+        RouteMonitor monitor = new RouteMonitor(this::rebindSoon);
         try {
-            connectivity.registerNetworkCallback(new NetworkRequest.Builder()
-                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                    .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build(), networks);
-        } catch (RuntimeException unavailable) { networks = null; }
+            if (Build.VERSION.SDK_INT >= 31)
+                connectivity.registerBestMatchingNetworkCallback(physical, monitor, callbacks);
+            else connectivity.registerDefaultNetworkCallback(monitor, callbacks);
+            networks = monitor;
+        } catch (RuntimeException unavailable) {
+            android.util.Log.w("WireGuardTunnel", "Best network callback unavailable");
+        }
+        // Before Android 12 the app default can be a VPN, hiding the physical route.
+        if (Build.VERSION.SDK_INT < 31 || networks == null) {
+            legacyNetworks = monitor.physicalFallback();
+            try { connectivity.registerNetworkCallback(physical, legacyNetworks, callbacks); }
+            catch (RuntimeException unavailable) { legacyNetworks = null; }
+        }
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
@@ -422,6 +432,7 @@ public final class TunnelService extends VpnService {
         serviceDestroys++;
         destroyed = true;
         if (networks != null) try { connectivity.unregisterNetworkCallback(networks); } catch (RuntimeException ignored) { }
+        if (legacyNetworks != null) try { connectivity.unregisterNetworkCallback(legacyNetworks); } catch (RuntimeException ignored) { }
         TunnelController.detach(this);
         if (worker != null) {
             worker.removeCallbacksAndMessages(null);

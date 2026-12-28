@@ -16,9 +16,11 @@ APKs with a temporary test key and leaves them installed on that emulator.
 It refuses a target with AdGuard, this VPN or the test package already installed.
 
 The checks use local Binder objects to reorder initial and retry replies, stall
-a replaced listener and reject a dead replacement. Synthetic files exercise
+a replaced listener, reject a dead replacement and recover after a failed
+protection-state change query. Synthetic files exercise
 the URI importer, JNI ZIP recovery, Android Keystore persistence, duplicate
-detection after editing and rejection of invalid or partially valid archives.
+detection after editing, rejection of invalid or partially valid archives
+and importing alongside a previously stored profile the parser cannot read.
 
 ## AdG integration diagnostics
 
@@ -26,7 +28,10 @@ With AdGuard protection and the tunnel running, record two snapshots with
 `adb shell dumpsys activity service com.adguard.vpn/.wireguard.TunnelService`.
 Compare the WireGuard process counters only within the same process lifetime.
 Service creation, start commands and native engine starts are counted separately.
-Network events count available/lost callbacks before debouncing. Rebind failures
+Network events count route and validation changes before debouncing. Android 12
+and later track the best matching non-VPN internet network. Older versions
+track the app default and use physical network callbacks when a VPN hides it.
+Rebind failures
 include endpoint refresh failures. `syncRequests` counts outgoing wake-up
 broadcasts. `peerQueries` counts protection-state Binder calls that actually
 started. `peerQueryFailures` counts failed calls or missing boolean state.
