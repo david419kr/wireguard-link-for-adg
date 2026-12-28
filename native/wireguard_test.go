@@ -156,3 +156,12 @@ func TestEncryptedWireGuardTCPAndUDP(t *testing.T) {
 		t.Fatal("WireGuard counters did not record encrypted traffic")
 	}
 }
+
+func TestCountersUseOnePeerTimestamp(t *testing.T) {
+	var c tunnelCounters
+	c.Write([]byte("last_handshake_time_sec=12\nlast_handshake_time_nsec=4\ntx_bytes=10\nrx_bytes=5\n" +
+		"last_handshake_time_sec=11\nlast_handshake_time_nsec=900\ntx_bytes=7\nrx_bytes=18\n"))
+	if c.Seconds != 12 || c.Nanos != 4 || c.TX != 17 || c.RX != 23 {
+		t.Fatal("incorrect multi-peer counters")
+	}
+}

@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -260,28 +261,47 @@ func stats(id uint64) string {
 	if e.closed {
 		return ""
 	}
-	raw, err := e.dev.IpcGet()
-	if err != nil {
+	var result tunnelCounters
+	if e.dev.IpcGetOperation(&result) != nil {
 		return ""
 	}
-	// IpcGet includes private keys and endpoints: return only non-identifying counters.
-	result := map[string]uint64{"rx_bytes": 0, "tx_bytes": 0, "last_handshake_time_sec": 0, "last_handshake_time_nsec": 0}
-	for _, line := range strings.Split(raw, "\n") {
-		key, value, ok := strings.Cut(line, "=")
-		if ok && (key == "rx_bytes" || key == "tx_bytes" || key == "last_handshake_time_sec" || key == "last_handshake_time_nsec") {
-			n, err := strconv.ParseUint(value, 10, 64)
-			if err != nil {
-				continue
-			}
-			if key == "rx_bytes" || key == "tx_bytes" {
-				result[key] += n
-			} else if n > result[key] {
-				result[key] = n
+	encoded, _ := json.Marshal(&result)
+	return string(encoded)
+}
+
+type tunnelCounters struct {
+	RX      uint64 `json:"rx_bytes"`
+	TX      uint64 `json:"tx_bytes"`
+	Seconds uint64 `json:"last_handshake_time_sec"`
+	Nanos   uint64 `json:"last_handshake_time_nsec"`
+}
+
+// The pinned device writes a complete UAPI snapshot in one call. Read only
+// counters from its buffer without copying keys, endpoints or the route list.
+func (c *tunnelCounters) Write(data []byte) (int, error) {
+	var seconds uint64
+	for line := range bytes.SplitSeq(data, []byte("\n")) {
+		key, value, ok := bytes.Cut(line, []byte("="))
+		if !ok {
+			continue
+		}
+		switch string(key) {
+		case "rx_bytes":
+			n, _ := strconv.ParseUint(string(value), 10, 64)
+			c.RX += n
+		case "tx_bytes":
+			n, _ := strconv.ParseUint(string(value), 10, 64)
+			c.TX += n
+		case "last_handshake_time_sec":
+			seconds, _ = strconv.ParseUint(string(value), 10, 64)
+		case "last_handshake_time_nsec":
+			nanos, _ := strconv.ParseUint(string(value), 10, 64)
+			if seconds > c.Seconds || seconds == c.Seconds && nanos > c.Nanos {
+				c.Seconds, c.Nanos = seconds, nanos
 			}
 		}
 	}
-	encoded, _ := json.Marshal(result)
-	return string(encoded)
+	return len(data), nil
 }
 
 func main() {}
