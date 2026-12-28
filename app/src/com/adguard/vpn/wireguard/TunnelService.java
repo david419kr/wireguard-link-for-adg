@@ -62,6 +62,7 @@ public final class TunnelService extends VpnService {
     private boolean proxy, foreground, vpnRevoked;
     private volatile boolean destroyed;
     private int retries;
+    private boolean peerTimedOut;
     private String lastTitle, lastText;
     private boolean lastActive, lastEnabled;
     private ConnectivityManager connectivity;
@@ -126,19 +127,22 @@ public final class TunnelService extends VpnService {
             if (profile == null) { permanentFailure(); return; }
             if (RecoveryPolicy.waitForPeer(IntegrationManager.isEnabled(), IntegrationManager.isInstalled(), IntegrationManager.isPeerReady())) {
                 closeEngine();
-                IntegrationManager.ensureConnection();
-                TunnelController.update(false, "AdG 연동 상태 확인 중", "AdG 통합");
-                showNotification(profile);
+                IntegrationManager.ensureConnection(!peerTimedOut);
+                if (!peerTimedOut) {
+                    TunnelController.update(false, "AdG 연동 상태 확인 중", "AdG 통합");
+                    showNotification(profile);
+                }
                 IntegrationManager.awaitInitialState(1500);
                 if (!IntegrationManager.isPeerReady()) {
                     peerTimeouts.incrementAndGet();
-                    closeEngine();
+                    peerTimedOut = true;
                     TunnelController.update(false, "AdG를 열거나 연동을 꺼주세요", "AdG 통합");
                     showNotification(profile);
                     retryLater();
                     return;
                 }
             }
+            peerTimedOut = false;
             boolean wantedProxy = TunnelController.integrated();
             if (!TunnelController.isEnabled()) { stopTunnel(); return; }
             if (vpnRevoked && !wantedProxy) {
@@ -292,6 +296,7 @@ public final class TunnelService extends VpnService {
         runningProfile = runningConfig = null;
     }
     private void stopTunnel() {
+        peerTimedOut = false;
         worker.removeCallbacks(reconcile);
         worker.removeCallbacks(refreshNetwork);
         worker.removeCallbacks(revokeTimeout);

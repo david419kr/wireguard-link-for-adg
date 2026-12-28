@@ -74,7 +74,9 @@ public final class IntegrationManager {
     }
 
     /** Start the broker before asking AdG to bind; the original app performs the same initialization. */
-    public static void ensureConnection() {
+    public static void ensureConnection() { ensureConnection(true); }
+
+    static void ensureConnection(boolean initialBurst) {
         synchronized (IntegrationManager.class) {
             if (context == null || !isEnabled() || !installed() || startupPending) return;
             startupPending = true;
@@ -88,8 +90,10 @@ public final class IntegrationManager {
                 }
                 // A package-scoped, data-free wake-up. Credentials stay inside authenticated Binder calls.
                 notifyAdGuard();
-                STARTUP.postDelayed(() -> { if (listener() == null) notifyAdGuard(); }, 700);
-                STARTUP.postDelayed(() -> { if (listener() == null) notifyAdGuard(); }, 2000);
+                if (initialBurst) {
+                    STARTUP.postDelayed(IntegrationManager::notifyAdGuard, 700);
+                    STARTUP.postDelayed(IntegrationManager::notifyAdGuard, 2000);
+                }
             } catch (RuntimeException unavailable) {
                 android.util.Log.w("WireGuardIntegration", "Integration startup failed: " + unavailable.getClass().getSimpleName());
             }
