@@ -47,3 +47,41 @@ func TestNormalizeStoredDescriptor(t *testing.T) {
 		t.Fatal("unexpected conversion")
 	}
 }
+
+func TestNormalizeStoredWithDeflatedDirectory(t *testing.T) {
+	var b bytes.Buffer
+	w := zip.NewWriter(&b)
+	// Go's writer forces directories to STORE. Rename both headers after
+	// writing a valid two-byte DEFLATE stream for an empty entry.
+	dir, err := w.CreateRaw(&zip.FileHeader{Name: "folder!", Method: zip.Deflate, CompressedSize64: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = dir.Write([]byte{3, 0}); err != nil {
+		t.Fatal(err)
+	}
+	file, err := w.CreateHeader(&zip.FileHeader{Name: "folder/input.conf", Method: zip.Store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = io.WriteString(file, "example"); err != nil {
+		t.Fatal(err)
+	}
+	if err = w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	data := bytes.ReplaceAll(b.Bytes(), []byte("folder!"), []byte("folder/"))
+	normalized := normalizeStored(data)
+	r, err := zip.NewReader(bytes.NewReader(normalized), int64(len(normalized)))
+	if err != nil || len(r.File) != 1 || r.File[0].Name != "folder/input.conf" {
+		t.Fatal("nested profile lost")
+	}
+	f, err := r.File[0].Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if got, err := io.ReadAll(f); err != nil || string(got) != "example" {
+		t.Fatal("invalid nested content")
+	}
+}

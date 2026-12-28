@@ -35,6 +35,11 @@ func normalizeStored(data []byte) []byte {
 	var out bytes.Buffer
 	w := zip.NewWriter(&out)
 	for _, f := range reader.File {
+		// Some ZIP writers encode an empty directory as a DEFLATE stream.
+		// Copy would write its compressed bytes to Go's directory writer.
+		if f.FileInfo().IsDir() && f.UncompressedSize64 == 0 {
+			continue
+		}
 		if f.CompressedSize64 > limit || out.Len() > limit || w.Copy(f) != nil {
 			return nil
 		}
