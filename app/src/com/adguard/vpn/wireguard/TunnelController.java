@@ -101,6 +101,12 @@ public final class TunnelController {
         return connected && current != null ? current.engineId() : 0;
     }
 
+    static Object pingRoute(long engine) {
+        TunnelService current = service;
+        return engine != 0 && connected && current != null && current.engineId() == engine
+                ? current.pingRoute() : null;
+    }
+
     /** Only aggregate byte counters and handshake timestamps, never configuration or key material. */
     public static String statistics() {
         TunnelService current = service;

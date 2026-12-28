@@ -54,6 +54,8 @@ public final class MainActivity extends Activity {
     private static final int FILE = 0x5741, IMAGE = 0x5742, CAMERA = 0x5743, EXPORT = 0x5744;
     private static final int VPN = 0x5745, NOTIFICATIONS = 0x5746;
     private final Handler main = new Handler(Looper.getMainLooper());
+    private final ExecutorService pings = Executors.newSingleThreadExecutor();
+    private Object displayedRoute;
     private final ExecutorService files = Executors.newSingleThreadExecutor();
     private ProfileStore store;
     private Shield focusShield;
@@ -212,6 +214,7 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onDestroy() {
         main.removeCallbacksAndMessages(null);
+        pings.shutdown();
         samples.shutdown();
         files.shutdown();
         super.onDestroy();
@@ -232,9 +235,11 @@ public final class MainActivity extends Activity {
             if (displayedEngine != engine) {
                 resetSamples();
                 displayedEngine = engine;
-                ping.setEnabled(true);
+                displayedRoute = null;
                 ping.setText(UiText.t(this, "DNS 핑"));
+                ping.setEnabled(false);
             }
+            refreshPingRoute();
             if (engine != 0 && resumed && !sampling) {
                 sampling = true;
                 main.post(sample);
@@ -324,6 +329,7 @@ public final class MainActivity extends Activity {
             main.post(() -> {
                 if (generation != sampleGeneration || !resumed) return;
                 if (engine != TunnelController.engineId()) { resetSamples(); return; }
+                refreshPingRoute();
                 try {
                     JSONObject data = new JSONObject(raw);
                     previous = new TrafficSample(previous, engine, now, data.getLong("rx_bytes"),
@@ -352,18 +358,33 @@ public final class MainActivity extends Activity {
         return speed + "\n" + UiText.format(this, "세션 누적 %s", Formatter.formatShortFileSize(this, total));
     }
 
+    private void refreshPingRoute() {
+        Object route = TunnelController.pingRoute(displayedEngine);
+        if (displayedRoute == route) return;
+        displayedRoute = route;
+        ping.setEnabled(route != null);
+        ping.setText(UiText.t(this, "DNS 핑"));
+    }
+
     private void measurePing() {
+        refreshPingRoute();
         long engine = displayedEngine;
-        if (engine == 0 || engine != TunnelController.engineId()) return;
+        Object route = displayedRoute;
+        if (route == null) return;
         ping.setEnabled(false);
         ping.setText(UiText.t(this, "측정 중…"));
-        files.execute(() -> {
+        pings.execute(() -> {
+            if (route != TunnelController.pingRoute(engine)) return;
             int ms = NativeEngine.pingDNS(engine);
             main.post(() -> {
                 if (isDestroyed() || isFinishing() || engine != displayedEngine
                         || engine != TunnelController.engineId()) return;
+                refreshPingRoute();
+                if (displayedRoute != route) return;
                 ping.setEnabled(true);
-                ping.setText(ms > 0 ? UiText.format(this, "%d ms ↻", ms) : UiText.t(this, "DNS 핑"));
+                ping.setText(ms > 0 ? UiText.format(this, "%d ms ↻", ms) + "\n"
+                        + android.text.format.DateFormat.getTimeFormat(this).format(new java.util.Date())
+                        : UiText.t(this, "DNS 핑"));
                 if (ms == -3) toast(UiText.t(this, "이미 핑을 측정하고 있습니다. 잠시 후 다시 시도해 주세요."));
                 else if (ms == -2) toast(UiText.t(this, "터널 경로에 포함된 DNS 서버가 없습니다."));
                 else if (ms <= 0) toast(UiText.t(this, "DNS 서버가 핑에 응답하지 않았습니다. ICMP가 차단됐을 수 있습니다."));

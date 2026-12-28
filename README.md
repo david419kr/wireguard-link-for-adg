@@ -46,6 +46,12 @@ AdGuard is optional. For standalone use, disable AdG integration. Integration pr
 - Quick Settings tile with the selected tunnel name, tap to toggle, and long press to open the app.
 - Android app shortcut compatible with the original toggle identifier used by Samsung Modes and Routines.
 
+### Checking the connection
+
+Rates and session totals count WireGuard tunnel traffic only. Direct split-tunnel connections are excluded. Totals reset when the engine restarts.
+
+In AdG integration mode, tap **DNS ping** to measure the ICMP round trip to a configured DNS server routed through the tunnel. The button shows the result and measurement time. DNS and VPN traffic can still work if the server blocks ICMP.
+
 ## Privacy
 
 Tunnel configurations are encrypted on the device with Android Keystore. There are no advertising, account, analytics, or crash-reporting SDKs. Network connections are made for the configured VPN/DNS service and normal VPN traffic. AdG coordination uses local Android IPC.

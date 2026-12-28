@@ -58,6 +58,8 @@ public final class TunnelService extends VpnService {
     private HandlerThread thread;
     private Handler worker;
     private volatile long handle;
+    // A rebind keeps the engine ID. Only the last fully bound route can be measured.
+    private volatile Object network = new Object(), boundNetwork = network;
     private volatile String runningProfile;
     private String runningConfig;
     private boolean proxy, foreground, vpnRevoked;
@@ -193,6 +195,7 @@ public final class TunnelService extends VpnService {
                 if (tun == null) throw new IllegalStateException("VPN interface unavailable");
                 fd = tun.detachFd();
             }
+            boundNetwork = network;
             handle = NativeEngine.start(uapi, String.join(",", local), String.join(",", dns), mtu, fd);
             if (handle == 0) throw new IllegalStateException("Native tunnel unavailable");
             engineStarts.incrementAndGet();
@@ -259,6 +262,7 @@ public final class TunnelService extends VpnService {
     private void rebindSoon() {
         networkEvents.incrementAndGet();
         if (destroyed || worker == null) return;
+        network = new Object();
         worker.removeCallbacks(refreshNetwork);
         worker.postDelayed(refreshNetwork, 250);
     }
@@ -272,6 +276,7 @@ public final class TunnelService extends VpnService {
             return;
         }
         try {
+            Object targetNetwork = network;
             rebinds.incrementAndGet();
             if (!NativeEngine.networkChanged(handle)) throw new IllegalStateException("Socket rebind failed");
             if (!proxy) protectSockets();
@@ -279,6 +284,7 @@ public final class TunnelService extends VpnService {
             if (profile == null || !profile.id.equals(runningProfile)) { reconcileSoon(); return; }
             if (!NativeEngine.updateEndpoints(handle, EndpointResolver.endpoints(profile.parsed())))
                 throw new IllegalStateException("Endpoint update failed");
+            boundNetwork = targetNetwork;
         } catch (LinkageError unavailable) {
             permanentFailure();
         } catch (Exception failure) {
@@ -295,6 +301,10 @@ public final class TunnelService extends VpnService {
         }
     }
     long engineId() { return handle; }
+    Object pingRoute() {
+        Object current = network;
+        return current == boundNetwork ? current : null;
+    }
     String statistics() {
         long current = handle;
         if (current == 0) return "";
