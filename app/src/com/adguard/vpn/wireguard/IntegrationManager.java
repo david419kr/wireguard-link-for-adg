@@ -17,6 +17,7 @@ import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Parcel;
 import android.os.RemoteException;
+import com.adguard.vpn.wireguard.PeerState.Registration;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -29,9 +30,8 @@ public final class IntegrationManager {
     private static final Object READY = new Object();
     private static Context context;
     private static SharedPreferences preferences;
-    private static IBinder adGuardListener;
     private static IBinder.DeathRecipient listenerDeath;
-    private static final PeerState PEER = new PeerState();
+    private static final PeerState<IBinder> PEER = new PeerState<>();
     private static Handler STARTUP;
     private static boolean serverBinding, startupPending;
     private static int syncRequests;
@@ -81,8 +81,9 @@ public final class IntegrationManager {
             if (context == null || !isEnabled()) return;
             // A registered listener ignores wake-up broadcasts. Retry its missing
             // first state on the service's backoff, even during a startup burst.
-            if (!initialBurst && adGuardListener != null) {
-                queryInitialState(adGuardListener, false);
+            Registration<IBinder> current = listener();
+            if (!initialBurst && current != null) {
+                queryInitialState(current, false);
                 return;
             }
             if (startupPending || !installed()) return;
@@ -175,28 +176,28 @@ public final class IntegrationManager {
         if (binder == null) return false;
         if (VPN.equals(caller)) return true; // This process supplies its own bundle directly.
         if (!ADGUARD.equals(caller)) return false;
-        final IBinder.DeathRecipient death = () -> peerGone(binder);
         synchronized (IntegrationManager.class) {
-            if (binder.equals(adGuardListener)) return true;
+            Registration<IBinder> current = listener();
+            if (current != null && binder.equals(current.binder)) return true;
             clearListener();
+            Registration<IBinder> next = PEER.attach(binder);
+            IBinder.DeathRecipient death = () -> peerGone(next);
             try { binder.linkToDeath(death, 0); }
-            catch (RemoteException gone) { return false; }
-            adGuardListener = binder;
+            catch (RemoteException gone) { PEER.detach(next); return false; }
             listenerDeath = death;
-            PEER.attach(binder);
-            queryInitialState(binder, true);
+            queryInitialState(next, true);
         }
         TunnelController.onIntegrationChanged();
         android.util.Log.i("WireGuardIntegration", "AdG listener registered");
         return true;
     }
 
-    private static void queryInitialState(IBinder expected, boolean registration) {
+    private static void queryInitialState(Registration<IBinder> expected, boolean onRegister) {
         if (!PEER.beginInitialQuery(expected)) return;
         EVENTS.execute(() -> {
             try {
-                if (registration) synchronize(expected, (byte) 0);
-                if (!PEER.ready() && (registration || isEnabled())) synchronize(expected, (byte) 1);
+                if (onRegister) synchronize(expected, (byte) 0);
+                if (!PEER.ready() && (onRegister || isEnabled())) synchronize(expected, (byte) 1);
             } finally {
                 PEER.endInitialQuery(expected);
             }
@@ -206,7 +207,8 @@ public final class IntegrationManager {
     public static boolean unregister(String caller, IBinder binder) {
         if (VPN.equals(caller)) return true;
         synchronized (IntegrationManager.class) {
-            if (!ADGUARD.equals(caller) || binder == null || !binder.equals(adGuardListener)) return false;
+            Registration<IBinder> current = listener();
+            if (!ADGUARD.equals(caller) || current == null || !current.binder.equals(binder)) return false;
             clearListener();
         }
         TunnelController.onIntegrationChanged();
@@ -232,7 +234,7 @@ public final class IntegrationManager {
 
     private static boolean known(byte query) { return query == 0 || query == 1; }
 
-    private static synchronized IBinder listener() { return adGuardListener; }
+    private static synchronized Registration<IBinder> listener() { return PEER.registration(); }
 
     private static boolean installed() {
         if (context == null) return false;
@@ -242,9 +244,9 @@ public final class IntegrationManager {
         } catch (Exception missing) { return false; }
     }
 
-    private static void peerGone(IBinder expected) {
+    private static void peerGone(Registration<IBinder> expected) {
         synchronized (IntegrationManager.class) {
-            if (!expected.equals(adGuardListener)) return;
+            if (!PEER.current(expected)) return;
             clearListener();
         }
         TunnelController.onIntegrationChanged();
@@ -252,11 +254,11 @@ public final class IntegrationManager {
     }
 
     private static void clearListener() {
-        PEER.detach(adGuardListener);
-        if (adGuardListener != null && listenerDeath != null) {
-            try { adGuardListener.unlinkToDeath(listenerDeath, 0); } catch (Exception ignored) {}
+        Registration<IBinder> current = listener();
+        if (!PEER.detach(current)) return;
+        if (listenerDeath != null) {
+            try { current.binder.unlinkToDeath(listenerDeath, 0); } catch (Exception ignored) {}
         }
-        adGuardListener = null;
         listenerDeath = null;
     }
 
@@ -291,7 +293,7 @@ public final class IntegrationManager {
         return synchronize(listener(), query);
     }
 
-    private static Bundle synchronize(IBinder expected, byte query) {
+    private static Bundle synchronize(Registration<IBinder> expected, byte query) {
         if (!PEER.current(expected)) return new Bundle();
         Bundle remote = requestPeer(expected, query);
         if (remote.isEmpty() || !PEER.current(expected)) return new Bundle();
@@ -303,8 +305,12 @@ public final class IntegrationManager {
                     remote.getBoolean("integration_enabled", true), remoteTime);
             long stamp = Math.max(remoteTime, localTime);
             if (stamp == 0) stamp = System.currentTimeMillis();
-            boolean changed = isEnabled() != enabled;
-            preferences.edit().putBoolean("enabled", enabled).putLong("changed", stamp).apply();
+            boolean changed;
+            synchronized (IntegrationManager.class) {
+                if (!PEER.current(expected)) return new Bundle();
+                changed = isEnabled() != enabled;
+                preferences.edit().putBoolean("enabled", enabled).putLong("changed", stamp).apply();
+            }
             local.putBoolean("integration_enabled", enabled);
             local.putLong("integration_sync_last_time", stamp);
             remote.putBoolean("integration_enabled", enabled);
@@ -329,17 +335,17 @@ public final class IntegrationManager {
     private static Bundle requestPeer(byte query) {
         return requestPeer(listener(), query);
     }
-    private static Bundle requestPeer(IBinder peer, byte query) {
+    private static Bundle requestPeer(Registration<IBinder> peer, byte query) {
         if (peer == null) return new Bundle();
         Parcel request = Parcel.obtain(), reply = Parcel.obtain();
         try {
             request.writeInterfaceToken(LISTENER);
             request.writeByte(query);
-            if (!peer.transact(1, request, reply, 0)) return new Bundle();
+            if (!peer.binder.transact(1, request, reply, 0)) return new Bundle();
             reply.readException();
             Bundle result = reply.readInt() != 0 ? Bundle.CREATOR.createFromParcel(reply) : new Bundle();
             result.setClassLoader(IntegrationManager.class.getClassLoader());
-            return result;
+            return PEER.current(peer) ? result : new Bundle();
         } catch (Exception failed) {
             peerGone(peer);
             return new Bundle();
@@ -347,26 +353,26 @@ public final class IntegrationManager {
     }
 
     private static void signalPeer(byte query) {
-        IBinder peer = listener();
+        Registration<IBinder> peer = listener();
         if (peer == null) return;
         Parcel request = Parcel.obtain(), reply = Parcel.obtain();
         try {
             request.writeInterfaceToken(LISTENER);
             request.writeByte(query);
-            peer.transact(2, request, reply, 0);
+            peer.binder.transact(2, request, reply, 0);
             reply.readException();
         } catch (Exception failed) { peerGone(peer); }
         finally { request.recycle(); reply.recycle(); }
     }
 
-    private static void sendPeerBundle(IBinder peer, byte query, Bundle local) {
+    private static void sendPeerBundle(Registration<IBinder> peer, byte query, Bundle local) {
         Parcel request = Parcel.obtain(), reply = Parcel.obtain();
         try {
             request.writeInterfaceToken(LISTENER);
             request.writeByte(query);
             request.writeInt(1);
             local.writeToParcel(request, 0);
-            peer.transact(3, request, reply, 0);
+            peer.binder.transact(3, request, reply, 0);
             reply.readException();
             if (reply.readInt() != 0) local.readFromParcel(reply);
         } catch (Exception failed) { peerGone(peer); }

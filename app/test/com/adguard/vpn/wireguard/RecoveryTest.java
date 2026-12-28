@@ -31,10 +31,10 @@ public final class RecoveryTest {
         check(RecoveryPolicy.revokeTimedOut(true,false));
         check(!RecoveryPolicy.revokeTimedOut(true,true));
         check(!RecoveryPolicy.revokeTimedOut(false,false));
-        PeerState peer = new PeerState();
-        Object oldPeer = new Object(), nextPeer = new Object();
+        PeerState<Object> peer = new PeerState<>();
+        Object binder = new Object();
         check(!peer.ready() && !peer.working());
-        peer.attach(oldPeer);
+        PeerState.Registration<Object> oldPeer = peer.attach(binder);
         check(!peer.ready());
         check(peer.beginInitialQuery(oldPeer));
         check(!peer.beginInitialQuery(oldPeer));
@@ -45,15 +45,28 @@ public final class RecoveryTest {
         check(!peer.beginInitialQuery(oldPeer));
         check(peer.detach(oldPeer) && !peer.ready() && !peer.working());
         check(!peer.update(oldPeer,true));
-        peer.attach(nextPeer);
+        PeerState.Registration<Object> nextPeer = peer.attach(new Object());
         check(peer.beginInitialQuery(nextPeer));
         peer.endInitialQuery(oldPeer);
         check(!peer.beginInitialQuery(nextPeer));
         check(!peer.detach(oldPeer));
         check(!peer.update(oldPeer,false) && !peer.ready());
         check(peer.update(nextPeer,false) && peer.ready() && !peer.working());
-        peer.attach(oldPeer);
-        check(!peer.ready() && !peer.working());
+        // Unregister and re-register the same Binder while its first query is blocked.
+        for (boolean stale : new boolean[]{false, true}) {
+            PeerState.Registration<Object> first = peer.attach(binder);
+            check(peer.beginInitialQuery(first));
+            check(peer.detach(first));
+            PeerState.Registration<Object> second = peer.attach(binder);
+            check(peer.beginInitialQuery(second));
+            check(!peer.update(first, stale) && !peer.ready() && !peer.working());
+            peer.endInitialQuery(first);
+            check(!peer.beginInitialQuery(second));
+            check(!peer.detach(first) && peer.current(second));
+            check(peer.update(second, !stale) && peer.ready() && peer.working() == !stale);
+            peer.endInitialQuery(second);
+            check(!peer.update(first, stale) && peer.working() == !stale);
+        }
         String key = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=";
         Config config = Config.parse(new BufferedReader(new StringReader("[Interface]\nPrivateKey = " + key
                 + "\nAddress = 10.99.0.2/32\n[Peer]\nPublicKey = " + key
