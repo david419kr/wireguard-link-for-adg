@@ -157,6 +157,11 @@ func stopEngine(id uint64) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.closed = true
+	if e.ping != nil {
+		if p := e.ping.pending.Load(); p != nil {
+			close(p.stopped)
+		}
+	}
 	if e.socks != nil {
 		e.socks.close()
 	}

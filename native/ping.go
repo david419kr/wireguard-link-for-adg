@@ -26,6 +26,8 @@ type echoProbe struct {
 	target   netip.Addr
 	token    [8]byte
 	received chan time.Time
+	started  time.Time
+	stopped  chan struct{}
 }
 
 func (t *pingTUN) Write(bufs [][]byte, offset int) (int, error) {
@@ -83,47 +85,55 @@ func pingDNS(id uint64) int {
 		e.mu.Unlock()
 		return -2
 	}
-	targets := e.pingTargets
-	e.mu.Unlock()
-	for _, target := range targets {
-		e.mu.Lock()
-		if e.closed {
-			e.mu.Unlock()
-			return -2
-		}
-		conn, err := e.stack.DialPingAddr(netip.Addr{}, target)
+	// Hold the same lock as stopEngine through the netstack write callback.
+	// The reply path uses only the atomic pointer and never needs e.mu.
+	if e.ping.pending.Load() != nil {
 		e.mu.Unlock()
+		return -3
+	}
+	for _, target := range e.pingTargets {
+		conn, err := e.stack.DialPingAddr(netip.Addr{}, target)
 		if err != nil {
 			continue
 		}
-		ms := e.ping.measure(target, conn.Write)
-		conn.Close()
-		if ms != 0 {
-			return ms
+		probe := e.ping.sendProbe(target, conn.Write)
+		if probe == nil {
+			conn.Close()
+			continue
 		}
+		e.mu.Unlock()
+		defer conn.Close()
+		return e.ping.wait(probe)
 	}
+	e.mu.Unlock()
 	return -1
 }
 
-func (t *pingTUN) measure(target netip.Addr, send func([]byte) (int, error)) int {
-	p := &echoProbe{target: target, received: make(chan time.Time, 1)}
+// Caller serializes senders with e.mu. Arm before send for synchronous replies.
+func (t *pingTUN) sendProbe(target netip.Addr, send func([]byte) (int, error)) *echoProbe {
+	p := &echoProbe{target: target, received: make(chan time.Time, 1), stopped: make(chan struct{})}
 	rand.Read(p.token[:])
-	if !t.pending.CompareAndSwap(nil, p) {
-		return -1
-	}
-	defer t.pending.Store(nil)
 	request := [16]byte{8, 0, 0, 0, 0, 0, 0, 1}
 	if target.Is6() {
 		request[0] = 128
 	}
 	copy(request[8:], p.token[:])
-	start := time.Now()
+	p.started = time.Now()
+	t.pending.Store(p)
 	if _, err := send(request[:]); err != nil {
-		return 0
+		t.pending.Store(nil)
+		return nil
 	}
+	return p
+}
+
+func (t *pingTUN) wait(p *echoProbe) int {
+	defer t.pending.Store(nil)
 	select {
 	case at := <-p.received:
-		return max(1, int(at.Sub(start).Round(time.Millisecond).Milliseconds()))
+		return max(1, int(at.Sub(p.started).Round(time.Millisecond).Milliseconds()))
+	case <-p.stopped:
+		return -2
 	case <-time.After(3 * time.Second):
 		return -1
 	}

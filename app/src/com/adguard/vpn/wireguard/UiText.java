@@ -181,6 +181,7 @@ final class UiText {
         EN.put("사전 공유 키(PresharedKey) 형식이 올바르지 않습니다.", "PresharedKey has an invalid format.");
         EN.put("지원하지 않는 WireGuard 설정 항목이 있습니다.", "This WireGuard configuration contains an unsupported field or section.");
         EN.put("ZIP을 읽을 수 없습니다. 압축을 풀고 .conf 파일을 선택해 주세요.", "Unable to read the ZIP. Extract it and choose a .conf file.");
+        EN.put("이미 핑을 측정하고 있습니다. 잠시 후 다시 시도해 주세요.", "A ping is already in progress. Try again shortly.");
     }
     static Locale locale(Context context) {
         if (context != null) {

@@ -364,7 +364,8 @@ public final class MainActivity extends Activity {
                         || engine != TunnelController.engineId()) return;
                 ping.setEnabled(true);
                 ping.setText(ms > 0 ? UiText.format(this, "%d ms ↻", ms) : UiText.t(this, "DNS 핑"));
-                if (ms == -2) toast(UiText.t(this, "터널 경로에 포함된 DNS 서버가 없습니다."));
+                if (ms == -3) toast(UiText.t(this, "이미 핑을 측정하고 있습니다. 잠시 후 다시 시도해 주세요."));
+                else if (ms == -2) toast(UiText.t(this, "터널 경로에 포함된 DNS 서버가 없습니다."));
                 else if (ms <= 0) toast(UiText.t(this, "DNS 서버가 핑에 응답하지 않았습니다. ICMP가 차단됐을 수 있습니다."));
             });
         });
