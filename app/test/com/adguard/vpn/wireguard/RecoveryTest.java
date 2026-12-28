@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.adguard.vpn.wireguard;
 
+import com.adguard.vpn.wireguard.PeerState.Update;
 import com.wireguard.config.Config;
 import java.io.BufferedReader;
 import java.io.StringReader;
@@ -40,32 +41,45 @@ public final class RecoveryTest {
         check(!peer.beginInitialQuery(oldPeer));
         peer.endInitialQuery(oldPeer); // Empty or incomplete reply leaves readiness unknown.
         check(!peer.ready() && peer.beginInitialQuery(oldPeer));
-        check(peer.update(oldPeer,true) && peer.ready() && peer.working());
+        check(peer.update(oldPeer, peer.beginRequest(oldPeer), true) == Update.CHANGED && peer.ready() && peer.working());
         peer.endInitialQuery(oldPeer);
         check(!peer.beginInitialQuery(oldPeer));
         check(peer.detach(oldPeer) && !peer.ready() && !peer.working());
-        check(!peer.update(oldPeer,true));
+        check(peer.update(oldPeer, 2, true) == Update.STALE);
         PeerState.Registration<Object> nextPeer = peer.attach(new Object());
         check(peer.beginInitialQuery(nextPeer));
         peer.endInitialQuery(oldPeer);
         check(!peer.beginInitialQuery(nextPeer));
         check(!peer.detach(oldPeer));
-        check(!peer.update(oldPeer,false) && !peer.ready());
-        check(peer.update(nextPeer,false) && peer.ready() && !peer.working());
+        check(peer.update(oldPeer, 2, false) == Update.STALE && !peer.ready());
+        check(peer.update(nextPeer, peer.beginRequest(nextPeer), false) == Update.CHANGED && peer.ready() && !peer.working());
         // Unregister and re-register the same Binder while its first query is blocked.
         for (boolean stale : new boolean[]{false, true}) {
             PeerState.Registration<Object> first = peer.attach(binder);
             check(peer.beginInitialQuery(first));
+            long pending = peer.beginRequest(first);
             check(peer.detach(first));
             PeerState.Registration<Object> second = peer.attach(binder);
             check(peer.beginInitialQuery(second));
-            check(!peer.update(first, stale) && !peer.ready() && !peer.working());
+            check(peer.update(first, pending, stale) == Update.STALE && !peer.ready() && !peer.working());
             peer.endInitialQuery(first);
             check(!peer.beginInitialQuery(second));
             check(!peer.detach(first) && peer.current(second));
-            check(peer.update(second, !stale) && peer.ready() && peer.working() == !stale);
+            check(peer.update(second, peer.beginRequest(second), !stale) == Update.CHANGED && peer.ready() && peer.working() == !stale);
             peer.endInitialQuery(second);
-            check(!peer.update(first, stale) && peer.working() == !stale);
+            check(peer.update(first, pending, stale) == Update.STALE && peer.working() == !stale);
+        }
+        // A late first response or retry cannot overwrite a newer valid state.
+        for (boolean retry : new boolean[]{false, true}) {
+            PeerState.Registration<Object> active = peer.attach(binder);
+            if (retry) peer.beginRequest(active); // Incomplete response.
+            long earlier = peer.beginRequest(active);
+            long later = peer.beginRequest(active);
+            check(peer.update(active, later, true) == Update.CHANGED);
+            check(peer.update(active, earlier, false) == Update.STALE && peer.working());
+            long pending = peer.beginRequest(active);
+            check(peer.update(active, peer.beginRequest(active), true) == Update.UNCHANGED);
+            check(peer.update(active, pending, false) == Update.STALE && peer.working());
         }
         String key = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=";
         Config config = Config.parse(new BufferedReader(new StringReader("[Interface]\nPrivateKey = " + key

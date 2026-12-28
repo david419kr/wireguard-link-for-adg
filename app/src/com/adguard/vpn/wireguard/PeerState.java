@@ -7,6 +7,7 @@ final class PeerState<T> {
     // A binder may be registered again while callbacks from its previous use are still in flight.
     static final class Registration<T> {
         final T binder;
+        private long issued, applied;
         private Registration(T binder) { this.binder = binder; }
     }
 
@@ -33,10 +34,21 @@ final class PeerState<T> {
     synchronized void endInitialQuery(Registration<T> value) {
         if (current(value)) querying = false;
     }
-    synchronized boolean update(Registration<T> value, boolean active) {
-        if (!current(value)) return false;
-        ready = true; working = active;
-        return true;
+    enum Update { STALE, UNCHANGED, CHANGED }
+
+    synchronized long beginRequest(Registration<T> value) {
+        return current(value) ? ++value.issued : 0;
+    }
+    synchronized boolean currentReply(Registration<T> value, long sequence) {
+        return current(value) && (sequence == 0 || sequence >= value.applied);
+    }
+    synchronized Update update(Registration<T> value, long sequence, boolean active) {
+        if (!current(value) || sequence <= value.applied) return Update.STALE;
+        value.applied = sequence;
+        boolean changed = !ready || working != active;
+        ready = true;
+        working = active;
+        return changed ? Update.CHANGED : Update.UNCHANGED;
     }
     synchronized boolean ready() { return ready; }
     synchronized boolean working() { return ready && working; }

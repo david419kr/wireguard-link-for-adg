@@ -295,8 +295,14 @@ public final class IntegrationManager {
 
     private static Bundle synchronize(Registration<IBinder> expected, byte query) {
         if (!PEER.current(expected)) return new Bundle();
-        Bundle remote = requestPeer(expected, query);
-        if (remote.isEmpty() || !PEER.current(expected)) return new Bundle();
+        long sequence = query == 1 ? PEER.beginRequest(expected) : 0;
+        Bundle remote = requestPeer(expected, query, sequence);
+        if (remote.isEmpty() || !PEER.currentReply(expected, sequence)) return new Bundle();
+        PeerState.Update update = null;
+        if (query == 1 && remote.containsKey("is_core_functionality_working")) {
+            update = PEER.update(expected, sequence, remote.getBoolean("is_core_functionality_working"));
+            if (update == PeerState.Update.STALE) return new Bundle();
+        }
         Bundle local = localBundle(query);
         if (remote.containsKey("integration_sync_last_time")) {
             long remoteTime = remote.getLong("integration_sync_last_time", 0);
@@ -307,7 +313,7 @@ public final class IntegrationManager {
             if (stamp == 0) stamp = System.currentTimeMillis();
             boolean changed;
             synchronized (IntegrationManager.class) {
-                if (!PEER.current(expected)) return new Bundle();
+                if (!PEER.currentReply(expected, sequence)) return new Bundle();
                 changed = isEnabled() != enabled;
                 preferences.edit().putBoolean("enabled", enabled).putLong("changed", stamp).apply();
             }
@@ -317,25 +323,22 @@ public final class IntegrationManager {
             remote.putLong("integration_sync_last_time", stamp);
             if (changed) TunnelController.onIntegrationChanged();
         }
-        if (query == 1 && remote.containsKey("is_core_functionality_working")) {
-            boolean working = remote.getBoolean("is_core_functionality_working", false);
-            int state = workState(isEnabled(), working, TunnelController.isConnected());
+        if (update != null) {
+            int state = workState(isEnabled(), PEER.working(), TunnelController.isConnected());
             local.putInt("work_state", state);
             remote.putInt("work_state", state);
-            boolean first = !PEER.ready(), unchanged = PEER.working() == working;
-            if (!PEER.update(expected, working)) return new Bundle();
-            if (first) android.util.Log.i("WireGuardIntegration", "Initial AdG state received; working=" + working);
             synchronized (READY) { READY.notifyAll(); }
-            if (first || !unchanged) TunnelController.onIntegrationChanged();
+            if (update == PeerState.Update.CHANGED) TunnelController.onIntegrationChanged();
         }
-        if (PEER.current(expected)) sendPeerBundle(expected, query, local);
-        return remote;
+        if (!PEER.currentReply(expected, sequence)) return new Bundle();
+        sendPeerBundle(expected, query, local);
+        return PEER.currentReply(expected, sequence) ? remote : new Bundle();
     }
 
     private static Bundle requestPeer(byte query) {
-        return requestPeer(listener(), query);
+        return requestPeer(listener(), query, 0);
     }
-    private static Bundle requestPeer(Registration<IBinder> peer, byte query) {
+    private static Bundle requestPeer(Registration<IBinder> peer, byte query, long sequence) {
         if (peer == null) return new Bundle();
         Parcel request = Parcel.obtain(), reply = Parcel.obtain();
         try {
@@ -347,7 +350,7 @@ public final class IntegrationManager {
             result.setClassLoader(IntegrationManager.class.getClassLoader());
             return PEER.current(peer) ? result : new Bundle();
         } catch (Exception failed) {
-            peerGone(peer);
+            if (PEER.currentReply(peer, sequence)) peerGone(peer);
             return new Bundle();
         } finally { request.recycle(); reply.recycle(); }
     }
