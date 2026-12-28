@@ -31,7 +31,7 @@ final class PeerState<T> {
         return peer != null && (!ready || peer.missing > peer.applied);
     }
     synchronized boolean missedUpdate(Registration<T> value, long sequence) {
-        if (!current(value) || !ready || sequence <= value.applied || sequence <= value.missing) return false;
+        if (!current(value) || sequence <= value.applied || sequence <= value.missing) return false;
         value.missing = sequence;
         return true;
     }

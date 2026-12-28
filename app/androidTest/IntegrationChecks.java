@@ -42,7 +42,7 @@ public final class IntegrationChecks extends Instrumentation {
             byte query = data.readByte();
             reply.writeNoException();
             if (code == 1) {
-                Bundle result = new Bundle();
+                Bundle result = query == 0 ? settings() : new Bundle();
                 if (query == 1) {
                     int n = calls.incrementAndGet();
                     if (n == blockAt) {
@@ -58,6 +58,8 @@ public final class IntegrationChecks extends Instrumentation {
             else if (code == 3) reply.writeInt(0);
             return true;
         }
+
+        Bundle settings() { return new Bundle(); }
 
         Bundle response(int n) {
             // Empty before the delayed response, inactive when delayed, active afterward.
@@ -120,6 +122,65 @@ public final class IntegrationChecks extends Instrumentation {
             peer.drain();
             check(peer.calls.get() == 4, "unnecessary refresh after recovery");
         } finally { IntegrationManager.unregister(APP, peer); }
+    }
+
+    private static void overlappingFirstResponse() throws Exception {
+        CountDownLatch refreshed = new CountDownLatch(1);
+        Peer peer = new Peer(1) {
+            @Override Bundle response(int n) {
+                if (n == 2) return new Bundle();
+                if (n == 3) refreshed.countDown();
+                return super.response(n);
+            }
+        };
+        check(IntegrationManager.register(APP, peer), "overlapping registration");
+        try {
+            check(peer.started.await(4, TimeUnit.SECONDS), "no first request");
+            IntegrationManager.peerBundle(APP, (byte) 1, true);
+            peer.release.countDown();
+            check(refreshed.await(5, TimeUnit.SECONDS), "missing newer response forgotten");
+            peer.drain();
+            check(peer.calls.get() == 3 && IntegrationManager.isAdGuardWorking(), "stale initial state");
+        } finally {
+            peer.release.countDown();
+            IntegrationManager.unregister(APP, peer);
+        }
+    }
+
+    private static void remoteEnable() throws Exception {
+        java.util.concurrent.atomic.AtomicBoolean enable = new java.util.concurrent.atomic.AtomicBoolean();
+        Peer peer = new Peer(0) {
+            @Override Bundle response(int n) {
+                Bundle reply = new Bundle();
+                if (n != 2) reply.putBoolean("is_core_functionality_working", n == 1);
+                return reply;
+            }
+            @Override Bundle settings() {
+                Bundle reply = new Bundle();
+                if (enable.get()) {
+                    reply.putLong("integration_sync_last_time", System.currentTimeMillis() + 1);
+                    reply.putBoolean("integration_enabled", true);
+                }
+                return reply;
+            }
+        };
+        check(IntegrationManager.register(APP, peer), "remote enable registration");
+        try {
+            peer.drain();
+            IntegrationManager.setEnabled(false);
+            peer.drain();
+            IntegrationManager.peerDataChanged(APP, (byte) 1);
+            peer.drain();
+            check(peer.calls.get() == 2 && IntegrationManager.isAdGuardWorking(), "missed change while off");
+            enable.set(true);
+            IntegrationManager.peerBundle(APP, (byte) 0, true);
+            peer.drain();
+            check(IntegrationManager.isEnabled() && !IntegrationManager.isAdGuardWorking()
+                    && peer.calls.get() == 3, "settings-only enable left stale protection");
+        } finally {
+            IntegrationManager.unregister(APP, peer);
+            IntegrationManager.setEnabled(true);
+        }
     }
 
     private static void replacement() throws Exception {
@@ -199,6 +260,8 @@ public final class IntegrationChecks extends Instrumentation {
             reversedReplies(1);
             reversedReplies(2);
             failedChange();
+            overlappingFirstResponse();
+            remoteEnable();
             replacement();
             result.putString("binder", "passed");
             imports();

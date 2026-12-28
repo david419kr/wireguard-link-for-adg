@@ -91,6 +91,12 @@ public final class RecoveryTest {
         check(peer.update(live, peer.beginRequest(live), false) == Update.CHANGED);
         peer.endQuery(live);
         check(!peer.needsQuery() && !peer.working() && !peer.missedUpdate(live, older));
+        PeerState.Registration<Object> overlap = peer.attach(new PeerState.Registration<>(binder));
+        long firstQuery = peer.beginRequest(overlap);
+        check(peer.missedUpdate(overlap, peer.beginRequest(overlap)) && !peer.ready());
+        check(peer.update(overlap, firstQuery, false) == Update.CHANGED && peer.needsQuery());
+        check(peer.update(overlap, peer.beginRequest(overlap), true) == Update.CHANGED);
+        check(peer.working() && !peer.needsQuery());
         String key = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=";
         Config config = Config.parse(new BufferedReader(new StringReader("[Interface]\nPrivateKey = " + key
                 + "\nAddress = 10.99.0.2/32\n[Peer]\nPublicKey = " + key

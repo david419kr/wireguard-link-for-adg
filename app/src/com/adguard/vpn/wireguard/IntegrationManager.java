@@ -232,7 +232,11 @@ public final class IntegrationManager {
     // Called under the manager monitor. Initial readiness is retried by the
     // service. A failed refresh of a running tunnel has its own bounded budget.
     private static synchronized void missedState(Registration<IBinder> expected, long sequence) {
-        if (!PEER.missedUpdate(expected, sequence) || !isEnabled() || refreshRetry != null
+        if (PEER.missedUpdate(expected, sequence)) scheduleRefresh(expected);
+    }
+
+    private static void scheduleRefresh(Registration<IBinder> expected) {
+        if (!PEER.ready() || !isEnabled() || refreshRetry != null
                 || refreshAttempts >= MAX_REFRESH_RETRIES || pending.contains(Event.STATE)) return;
         refreshRetry = new Runnable() {
             @Override public void run() {
@@ -404,7 +408,9 @@ public final class IntegrationManager {
             if (hasState) {
                 PeerState.Update update = PEER.update(expected, sequence, remote.getBoolean("is_core_functionality_working"));
                 if (update == PeerState.Update.STALE) return new Bundle();
-                if (!PEER.needsQuery()) cancelRefresh();
+                // A newer incomplete query may have finished before this first valid reply.
+                if (PEER.needsQuery()) scheduleRefresh(expected);
+                else cancelRefresh();
                 changed = update == PeerState.Update.CHANGED;
             }
             if (remote.containsKey("integration_sync_last_time")) {
@@ -414,9 +420,11 @@ public final class IntegrationManager {
                         remote.getBoolean("integration_enabled", true), remoteTime);
                 long stamp = Math.max(remoteTime, localTime);
                 if (stamp == 0) stamp = System.currentTimeMillis();
-                changed |= isEnabled() != enabled;
+                boolean wasEnabled = isEnabled();
+                changed |= wasEnabled != enabled;
                 preferences.edit().putBoolean("enabled", enabled).putLong("changed", stamp).apply();
                 if (!enabled) cancelRefresh();
+                else if (!wasEnabled && PEER.needsQuery()) enqueue(Event.RETRY);
                 local.putBoolean("integration_enabled", enabled);
                 local.putLong("integration_sync_last_time", stamp);
                 remote.putBoolean("integration_enabled", enabled);
