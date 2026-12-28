@@ -31,7 +31,7 @@ func TestEncryptedWireGuardTCPAndUDP(t *testing.T) {
 			t.Fatal("public key generation failed")
 		}
 		public[i] = hex.EncodeToString(pk)
-		ids[i] = startEngine("private_key="+hex.EncodeToString(keys[i])+"\nlisten_port=0\n", "192.0.2."+strconv.Itoa(i+1)+"/32", "192.0.2.99,192.0.2.2", 1280, -1)
+		ids[i] = startEngine("private_key="+hex.EncodeToString(keys[i])+"\nlisten_port=0\n", "192.0.2."+strconv.Itoa(i+1)+"/32", "2001:db8::53,192.0.2.1,192.0.2.99,192.0.2.2", 1280, -1)
 		if ids[i] == 0 {
 			t.Fatal("local peer failed to start")
 		}
@@ -91,11 +91,14 @@ func TestEncryptedWireGuardTCPAndUDP(t *testing.T) {
 	}
 	port := reserve.Addr().(*net.TCPAddr).Port
 	reserve.Close()
-	if message := startProxy(ids[0], "127.0.0.1", port, "test", "secret", "192.0.2.2/32"); message != "" {
+	if message := startProxy(ids[0], "127.0.0.1", port, "test", "secret", "::/0,192.0.2.1/32,192.0.2.2/32"); message != "" {
 		t.Fatal(message)
 	}
 	if pingDNS(ids[1]) != -2 {
 		t.Fatal("ping without a configured proxy route")
+	}
+	if got := es[0].pingTargets; len(got) != 1 || got[0] != netip.MustParseAddr("192.0.2.2") {
+		t.Fatalf("expected only a routed, non-local IPv4 DNS address, got %v", got)
 	}
 	if pingDNS(ids[0]) <= 0 {
 		t.Fatal("in-tunnel ping to the allowed DNS server failed")

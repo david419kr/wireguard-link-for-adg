@@ -4,16 +4,15 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/device"
@@ -22,14 +21,15 @@ import (
 )
 
 type engine struct {
-	mu         sync.Mutex
-	dev        *device.Device
-	bind       *conn.StdNetBind
-	stack      *netstack.Net
-	socks      *socksServer
-	dns        []netip.Addr
-	pingTarget netip.Addr
-	closed     bool
+	mu          sync.Mutex
+	dev         *device.Device
+	bind        *conn.StdNetBind
+	stack       *netstack.Net
+	socks       *socksServer
+	dns         []netip.Addr
+	ping        *pingTUN
+	pingTargets []netip.Addr
+	closed      bool
 }
 
 var registry = struct {
@@ -98,6 +98,11 @@ func startEngine(uapi, local, dns string, mtu, fd int) uint64 {
 	if err != nil {
 		return fail("Cannot create tunnel interface")
 	}
+	var ping *pingTUN
+	if network != nil {
+		ping = &pingTUN{Device: t, local: ips}
+		t = ping
+	}
 	bind := conn.NewStdNetBind().(*conn.StdNetBind)
 	d := device.NewDevice(t, bind, device.NewLogger(device.LogLevelSilent, ""))
 	if d.IpcSet(uapi) != nil {
@@ -108,7 +113,7 @@ func startEngine(uapi, local, dns string, mtu, fd int) uint64 {
 		d.Close()
 		return fail("Cannot activate WireGuard")
 	}
-	e := &engine{dev: d, bind: bind, stack: network, dns: servers}
+	e := &engine{dev: d, bind: bind, stack: network, dns: servers, ping: ping}
 	registry.Lock()
 	registry.next++
 	id := registry.next
@@ -219,53 +224,25 @@ func startProxy(id uint64, host string, port int, user, password, allowed string
 		return "Cannot bind local SOCKS port"
 	}
 	e.socks = s
-	for _, server := range e.dns {
-		for _, prefix := range prefixes {
-			if prefix.Contains(server) && server.IsGlobalUnicast() {
-				e.pingTarget = server
-				return ""
-			}
-		}
-	}
+	e.pingTargets = routedDNS(e.ping.local, e.dns, prefixes)
 	return ""
 }
 
-// Only the integrated netstack has a guaranteed in-tunnel path. Never fall
-// back to the device network or send traffic to an unconfigured third party.
-func pingDNS(id uint64) int {
-	e := getEngine(id)
-	if e == nil {
-		return -2
+func routedDNS(local, servers []netip.Addr, routes []netip.Prefix) []netip.Addr {
+	var targets []netip.Addr
+	for _, server := range servers {
+		if !server.IsGlobalUnicast() || slices.Contains(local, server) ||
+			!slices.ContainsFunc(local, func(ip netip.Addr) bool { return ip.Is4() == server.Is4() }) {
+			continue
+		}
+		for _, route := range routes {
+			if route.Contains(server) {
+				targets = append(targets, server)
+				break
+			}
+		}
 	}
-	e.mu.Lock()
-	target := e.pingTarget
-	if e.closed || !target.IsValid() || e.stack == nil {
-		e.mu.Unlock()
-		return -2
-	}
-	conn, err := e.stack.DialPingAddr(netip.Addr{}, target)
-	e.mu.Unlock()
-	if err != nil {
-		return -1
-	}
-	defer conn.Close()
-	request := []byte{8, 0, 0, 0, 0, 0, 0, 1, 'W', 'G'}
-	replyType := byte(0)
-	if target.Is6() {
-		request[0], replyType = 128, 129
-	}
-	start := time.Now()
-	conn.SetReadDeadline(start.Add(3 * time.Second))
-	if _, err := conn.Write(request); err != nil {
-		return -1
-	}
-	var reply [64]byte
-	n, from, err := conn.ReadFrom(reply[:])
-	if err != nil || n != len(request) || from.String() != target.String() ||
-		reply[0] != replyType || reply[1] != 0 || !bytes.Equal(reply[6:n], request[6:]) {
-		return -1
-	}
-	return max(1, int(time.Since(start).Round(time.Millisecond).Milliseconds()))
+	return targets
 }
 
 func stats(id uint64) string {
