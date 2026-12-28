@@ -6,7 +6,7 @@ This is an independent implementation of an observed local Binder protocol. Comp
 - Exported broker component: `com.adguard.vpn.service.megazord.MegazordService`
 - Metadata: `com.adguard.integration.version=3`
 - Server/listener descriptors: `com.adguard.kit.integration.Megazord` and `com.adguard.kit.integration.MegazordListener`
-- Startup: bind the local broker, then send a package-scoped `synchronize` broadcast to the installed AdGuard ad blocker. The first attempt uses a bounded wake-up burst. After a peer timeout, retries keep the waiting notification stable and send at most one synchronization request per retry with capped backoff.
+- Startup: bind the local broker, then send a package-scoped `synchronize` broadcast to the installed AdGuard ad blocker. The first attempt uses a bounded wake-up burst. After a timeout, the service keeps the waiting notification stable and retries with capped backoff. It requests missing protection state directly from a registered listener, with one initial query in flight per registration. Without a listener it sends a synchronization broadcast.
 - Queries exchange integration preference/timestamp, local protection state, authenticated proxy information and work state. Newer timestamps win; the enabled preference wins a timestamp tie.
 - Sensitive Binder calls accept only the app's own UID or the UID belonging to `com.adguard.android`. No credentials are included in synchronization broadcasts or logs.
 

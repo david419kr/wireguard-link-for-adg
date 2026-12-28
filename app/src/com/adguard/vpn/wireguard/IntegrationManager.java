@@ -78,7 +78,14 @@ public final class IntegrationManager {
 
     static void ensureConnection(boolean initialBurst) {
         synchronized (IntegrationManager.class) {
-            if (context == null || !isEnabled() || !installed() || startupPending) return;
+            if (context == null || !isEnabled()) return;
+            // A registered listener ignores wake-up broadcasts. Retry its missing
+            // first state on the service's backoff, even during a startup burst.
+            if (!initialBurst && adGuardListener != null) {
+                queryInitialState(adGuardListener, false);
+                return;
+            }
+            if (startupPending || !installed()) return;
             startupPending = true;
         }
         STARTUP.post(() -> {
@@ -177,14 +184,23 @@ public final class IntegrationManager {
             adGuardListener = binder;
             listenerDeath = death;
             PEER.attach(binder);
+            queryInitialState(binder, true);
         }
         TunnelController.onIntegrationChanged();
         android.util.Log.i("WireGuardIntegration", "AdG listener registered");
-        EVENTS.execute(() -> {
-            synchronize((byte) 0);
-            synchronize((byte) 1);
-        });
         return true;
+    }
+
+    private static void queryInitialState(IBinder expected, boolean registration) {
+        if (!PEER.beginInitialQuery(expected)) return;
+        EVENTS.execute(() -> {
+            try {
+                if (registration) synchronize(expected, (byte) 0);
+                if (!PEER.ready() && (registration || isEnabled())) synchronize(expected, (byte) 1);
+            } finally {
+                PEER.endInitialQuery(expected);
+            }
+        });
     }
 
     public static boolean unregister(String caller, IBinder binder) {
@@ -272,7 +288,11 @@ public final class IntegrationManager {
 
     /** No manager monitor is held across a remote callback: AdGuard may synchronously call back. */
     private static Bundle synchronize(byte query) {
-        IBinder expected = listener();
+        return synchronize(listener(), query);
+    }
+
+    private static Bundle synchronize(IBinder expected, byte query) {
+        if (!PEER.current(expected)) return new Bundle();
         Bundle remote = requestPeer(expected, query);
         if (remote.isEmpty() || !PEER.current(expected)) return new Bundle();
         Bundle local = localBundle(query);
@@ -302,7 +322,7 @@ public final class IntegrationManager {
             synchronized (READY) { READY.notifyAll(); }
             if (first || !unchanged) TunnelController.onIntegrationChanged();
         }
-        sendPeerBundle(query, local);
+        if (PEER.current(expected)) sendPeerBundle(expected, query, local);
         return remote;
     }
 
@@ -339,9 +359,7 @@ public final class IntegrationManager {
         finally { request.recycle(); reply.recycle(); }
     }
 
-    private static void sendPeerBundle(byte query, Bundle local) {
-        IBinder peer = listener();
-        if (peer == null) return;
+    private static void sendPeerBundle(IBinder peer, byte query, Bundle local) {
         Parcel request = Parcel.obtain(), reply = Parcel.obtain();
         try {
             request.writeInterfaceToken(LISTENER);

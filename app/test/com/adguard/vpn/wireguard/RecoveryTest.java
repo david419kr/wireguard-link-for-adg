@@ -36,10 +36,19 @@ public final class RecoveryTest {
         check(!peer.ready() && !peer.working());
         peer.attach(oldPeer);
         check(!peer.ready());
+        check(peer.beginInitialQuery(oldPeer));
+        check(!peer.beginInitialQuery(oldPeer));
+        peer.endInitialQuery(oldPeer); // Empty or incomplete reply leaves readiness unknown.
+        check(!peer.ready() && peer.beginInitialQuery(oldPeer));
         check(peer.update(oldPeer,true) && peer.ready() && peer.working());
+        peer.endInitialQuery(oldPeer);
+        check(!peer.beginInitialQuery(oldPeer));
         check(peer.detach(oldPeer) && !peer.ready() && !peer.working());
         check(!peer.update(oldPeer,true));
         peer.attach(nextPeer);
+        check(peer.beginInitialQuery(nextPeer));
+        peer.endInitialQuery(oldPeer);
+        check(!peer.beginInitialQuery(nextPeer));
         check(!peer.detach(oldPeer));
         check(!peer.update(oldPeer,false) && !peer.ready());
         check(peer.update(nextPeer,false) && peer.ready() && !peer.working());
