@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -251,4 +252,85 @@ func TestEngineLifecycleAndStatisticsRedaction(t *testing.T) {
 		t.Fatal("stopped handle still active")
 	}
 	stopEngine(id)
+}
+
+type earlyUDP struct {
+	net.Conn
+	missing, failWrite     bool
+	queried, wrote, closed chan struct{}
+	once                   sync.Once
+}
+
+func (f *earlyUDP) RemoteAddr() net.Addr {
+	close(f.queried)
+	if f.missing {
+		return nil
+	}
+	select {
+	case <-f.closed:
+		return nil
+	default:
+		return &net.UDPAddr{IP: net.IPv4(192, 0, 2, 2), Port: 53}
+	}
+}
+func (f *earlyUDP) Write(b []byte) (int, error) {
+	close(f.wrote)
+	if f.failWrite {
+		return 0, io.ErrClosedPipe
+	}
+	return len(b), nil
+}
+func (f *earlyUDP) Close() error {
+	f.once.Do(func() { close(f.closed) })
+	return f.Conn.Close()
+}
+
+func TestUDPFlowEarlyClose(t *testing.T) {
+	for _, mode := range []string{"missing address", "first write error", "control close"} {
+		t.Run(mode, func(t *testing.T) {
+			local, peer := net.Pipe()
+			defer peer.Close()
+			f := &earlyUDP{Conn: local, missing: mode == "missing address", failWrite: mode == "first write error",
+				queried: make(chan struct{}), wrote: make(chan struct{}), closed: make(chan struct{})}
+			s, err := listenSocks("127.0.0.1:0", "test", "secret", func(context.Context, string, string, uint16) (net.Conn, error) { return f, nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.close()
+			c, addr := reviewControl(t, s, 3, &net.UDPAddr{IP: net.IPv4zero})
+			udp, err := net.DialUDP("udp", nil, addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer udp.Close()
+			if _, err = udp.Write([]byte{0, 0, 0, 1, 192, 0, 2, 2, 0, 53, 1}); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "control close" {
+				select {
+				case <-f.wrote:
+				case <-time.After(2 * time.Second):
+					t.Fatal("no initial write")
+				}
+				c.Close()
+			}
+			select {
+			case <-f.closed:
+			case <-time.After(2 * time.Second):
+				t.Fatal("flow was not closed")
+			}
+			select {
+			case <-f.queried:
+			default:
+				t.Fatal("flow was published before address lookup")
+			}
+			if f.missing {
+				select {
+				case <-f.wrote:
+					t.Fatal("sent to a flow without a remote address")
+				default:
+				}
+			}
+		})
+	}
 }

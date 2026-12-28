@@ -337,11 +337,19 @@ func (s *socksServer) udpAssociate(control net.Conn, declaredHost string, declar
 			if err != nil {
 				continue
 			}
+			// gVisor drops the peer address on Close. Capture it before the
+			// first write or association cleanup can retire this flow.
+			addr := remote.RemoteAddr()
+			if addr == nil || ctx.Err() != nil {
+				remote.Close()
+				continue
+			}
+			address := addressBytes(addr)
 			flow = &idleConn{Conn: remote}
 			mu.Lock()
 			flows[key] = flow
 			mu.Unlock()
-			go func(f *idleConn, key string, target *net.UDPAddr) {
+			go func(f *idleConn, key string, target *net.UDPAddr, address []byte) {
 				defer func() {
 					f.Close()
 					mu.Lock()
@@ -350,8 +358,6 @@ func (s *socksServer) udpAssociate(control net.Conn, declaredHost string, declar
 					}
 					mu.Unlock()
 				}()
-				// The connected peer and SOCKS header stay fixed for this flow.
-				address := addressBytes(f.RemoteAddr())
 				offset := 3 + len(address)
 				packet := make([]byte, offset+65535)
 				copy(packet[3:], address)
@@ -366,7 +372,7 @@ func (s *socksServer) udpAssociate(control net.Conn, declaredHost string, declar
 						return
 					}
 				}
-			}(flow, key, client)
+			}(flow, key, client, address)
 		}
 		flow.refreshWrite(10 * time.Second)
 		if _, err = flow.Conn.Write(r.remaining()); err != nil {
