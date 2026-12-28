@@ -8,15 +8,15 @@ final class PeerState<T> {
     static final class Registration<T> {
         final T binder;
         private long issued, applied;
-        private Registration(T binder) { this.binder = binder; }
+        Registration(T binder) { this.binder = binder; }
     }
 
     private Registration<T> peer;
     private boolean ready, working, querying;
 
-    synchronized Registration<T> attach(T binder) {
+    synchronized Registration<T> attach(Registration<T> next) {
         ready = working = querying = false;
-        peer = new Registration<>(binder);
+        peer = next;
         return peer;
     }
     synchronized Registration<T> registration() { return peer; }

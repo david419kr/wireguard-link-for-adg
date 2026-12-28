@@ -179,12 +179,15 @@ public final class IntegrationManager {
         synchronized (IntegrationManager.class) {
             Registration<IBinder> current = listener();
             if (current != null && binder.equals(current.binder)) return true;
-            clearListener();
-            Registration<IBinder> next = PEER.attach(binder);
+            // Keep the current registration intact until the replacement can be monitored.
+            Registration<IBinder> next = new Registration<>(binder);
             IBinder.DeathRecipient death = () -> peerGone(next);
             try { binder.linkToDeath(death, 0); }
-            catch (RemoteException gone) { PEER.detach(next); return false; }
+            catch (RemoteException gone) { return false; }
+            IBinder.DeathRecipient previousDeath = listenerDeath;
+            PEER.attach(next);
             listenerDeath = death;
+            unlink(current, previousDeath);
             queryInitialState(next, true);
         }
         TunnelController.onIntegrationChanged();
@@ -256,10 +259,13 @@ public final class IntegrationManager {
     private static void clearListener() {
         Registration<IBinder> current = listener();
         if (!PEER.detach(current)) return;
-        if (listenerDeath != null) {
-            try { current.binder.unlinkToDeath(listenerDeath, 0); } catch (Exception ignored) {}
-        }
+        unlink(current, listenerDeath);
         listenerDeath = null;
+    }
+
+    private static void unlink(Registration<IBinder> peer, IBinder.DeathRecipient death) {
+        if (peer == null || death == null) return;
+        try { peer.binder.unlinkToDeath(death, 0); } catch (RuntimeException ignored) {}
     }
 
     private static Bundle localBundle(byte query) {

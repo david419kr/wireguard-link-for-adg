@@ -35,7 +35,7 @@ public final class RecoveryTest {
         PeerState<Object> peer = new PeerState<>();
         Object binder = new Object();
         check(!peer.ready() && !peer.working());
-        PeerState.Registration<Object> oldPeer = peer.attach(binder);
+        PeerState.Registration<Object> oldPeer = peer.attach(new PeerState.Registration<>(binder));
         check(!peer.ready());
         check(peer.beginInitialQuery(oldPeer));
         check(!peer.beginInitialQuery(oldPeer));
@@ -46,7 +46,7 @@ public final class RecoveryTest {
         check(!peer.beginInitialQuery(oldPeer));
         check(peer.detach(oldPeer) && !peer.ready() && !peer.working());
         check(peer.update(oldPeer, 2, true) == Update.STALE);
-        PeerState.Registration<Object> nextPeer = peer.attach(new Object());
+        PeerState.Registration<Object> nextPeer = peer.attach(new PeerState.Registration<>(new Object()));
         check(peer.beginInitialQuery(nextPeer));
         peer.endInitialQuery(oldPeer);
         check(!peer.beginInitialQuery(nextPeer));
@@ -55,11 +55,11 @@ public final class RecoveryTest {
         check(peer.update(nextPeer, peer.beginRequest(nextPeer), false) == Update.CHANGED && peer.ready() && !peer.working());
         // Unregister and re-register the same Binder while its first query is blocked.
         for (boolean stale : new boolean[]{false, true}) {
-            PeerState.Registration<Object> first = peer.attach(binder);
+            PeerState.Registration<Object> first = peer.attach(new PeerState.Registration<>(binder));
             check(peer.beginInitialQuery(first));
             long pending = peer.beginRequest(first);
             check(peer.detach(first));
-            PeerState.Registration<Object> second = peer.attach(binder);
+            PeerState.Registration<Object> second = peer.attach(new PeerState.Registration<>(binder));
             check(peer.beginInitialQuery(second));
             check(peer.update(first, pending, stale) == Update.STALE && !peer.ready() && !peer.working());
             peer.endInitialQuery(first);
@@ -71,7 +71,7 @@ public final class RecoveryTest {
         }
         // A late first response or retry cannot overwrite a newer valid state.
         for (boolean retry : new boolean[]{false, true}) {
-            PeerState.Registration<Object> active = peer.attach(binder);
+            PeerState.Registration<Object> active = peer.attach(new PeerState.Registration<>(binder));
             if (retry) peer.beginRequest(active); // Incomplete response.
             long earlier = peer.beginRequest(active);
             long later = peer.beginRequest(active);
