@@ -237,8 +237,14 @@ public final class ProfileStore {
                     byte[] data = readBounded(zip, MAX_CONFIG);
                     total += data.length;
                     if (total > MAX_ARCHIVE) throw new InvalidProfile(UiText.t("ZIP의 압축 해제 크기가 너무 큽니다."));
-                    if (!entry.isDirectory() && entry.getName().toLowerCase(Locale.ROOT).endsWith(".conf")) {
-                        result.add(validate(entry.getName(), data));
+                    String path = entry.getName();
+                    String basename = path.substring(path.lastIndexOf('/') + 1);
+                    // AppleDouble resource forks inherit the .conf extension. Keep counting
+                    // their bytes against the ZIP limits, but never parse them as profiles.
+                    boolean metadata = basename.startsWith("._") && data.length >= 4
+                            && ByteBuffer.wrap(data).getInt() == 0x00051607;
+                    if (!entry.isDirectory() && !metadata && basename.toLowerCase(Locale.ROOT).endsWith(".conf")) {
+                        result.add(validate(path, data));
                     }
                     zip.closeEntry();
                 }
@@ -273,10 +279,11 @@ public final class ProfileStore {
         synchronized (LOCK) {
             JSONObject state = read();
             List<WireGuardProfile> existing = profiles(state);
+            // Imports are normalized by validate(), while the editor preserves raw text.
+            Set<String> known = new HashSet<>();
+            for (WireGuardProfile prior : existing) known.add(prior.parsed().toWgQuickString());
             for (WireGuardProfile candidate : incoming) {
-                boolean duplicate = false;
-                for (WireGuardProfile prior : existing) if (prior.config.equals(candidate.config)) duplicate = true;
-                if (duplicate) continue;
+                if (!known.add(candidate.config)) continue;
                 if (existing.size() >= MAX_PROFILES) throw new InvalidProfile(UiText.t("최대 256개 터널까지 저장할 수 있습니다."));
                 String name = candidate.name;
                 int suffix = 2;
