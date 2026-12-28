@@ -15,11 +15,15 @@ With AdGuard protection and the tunnel running, record two snapshots with
 Compare the WireGuard process counters only within the same process lifetime.
 Service creation, start commands and native engine starts are counted separately.
 Network events count available/lost callbacks before debouncing. Rebind failures
-include endpoint refresh failures. Sync requests count outgoing AdGuard wake-ups.
+include endpoint refresh failures. `syncRequests` counts outgoing wake-up
+broadcasts. `peerQueries` counts protection-state Binder calls that actually
+started. `peerQueryFailures` counts failed calls or missing boolean state.
+`listenerRegistrations` counts successful new registrations and `listenerDeaths`
+counts death notifications for the current registration.
 A scheduled retry may be superseded by a state change before it runs.
 Compare `reconciles` with `notifications` to distinguish state checks from
 notification posts. After engine startup, `tcpFlows` and `udpFlows` report
-successful SOCKS connections and UDP destination flows across the process.
+successful upstream SOCKS TCP connections and UDP destination flows whose first datagram write succeeded.
 
 Compare equal screen-off idle intervals and equal transfers separately with
 the same profile, radio and AdGuard settings. Record device energy and CPU time

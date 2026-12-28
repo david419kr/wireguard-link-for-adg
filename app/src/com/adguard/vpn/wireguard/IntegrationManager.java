@@ -22,6 +22,7 @@ import java.util.LinkedHashSet;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /** Independent implementation of the observed version-3 AdGuard Binder wire contract. */
 public final class IntegrationManager {
@@ -42,8 +43,14 @@ public final class IntegrationManager {
     private static final PeerState<IBinder> PEER = new PeerState<>();
     private static Handler STARTUP;
     private static boolean serverBinding, startupPending;
-    private static int syncRequests;
-    static int syncRequests() { return syncRequests; }
+    private static final AtomicInteger syncRequests = new AtomicInteger();
+    private static final AtomicInteger peerQueries = new AtomicInteger(), peerQueryFailures = new AtomicInteger();
+    private static final AtomicInteger listenerRegistrations = new AtomicInteger(), listenerDeaths = new AtomicInteger();
+
+    static void dump(java.io.PrintWriter out) {
+        out.println("syncRequests=" + syncRequests + " peerQueries=" + peerQueries + " peerQueryFailures=" + peerQueryFailures);
+        out.println("listenerRegistrations=" + listenerRegistrations + " listenerDeaths=" + listenerDeaths);
+    }
     private static final ServiceConnection SERVER = new ServiceConnection() {
         @Override public void onServiceConnected(ComponentName name, IBinder binder) {
             android.util.Log.i("WireGuardIntegration", "Local integration service ready");
@@ -122,7 +129,7 @@ public final class IntegrationManager {
 
     private static void notifyAdGuard() {
         if (context == null || !isEnabled() || listener() != null) return;
-        syncRequests++;
+        syncRequests.incrementAndGet();
         context.sendBroadcast(new Intent("synchronize").setPackage(ADGUARD));
         android.util.Log.i("WireGuardIntegration", "Requested AdG integration synchronization");
     }
@@ -188,12 +195,13 @@ public final class IntegrationManager {
             if (current != null && binder.equals(current.binder)) return true;
             // Keep the current registration intact until the replacement can be monitored.
             Registration<IBinder> next = new Registration<>(binder);
-            IBinder.DeathRecipient death = () -> peerGone(next);
+            IBinder.DeathRecipient death = () -> peerGone(next, true);
             try { binder.linkToDeath(death, 0); }
             catch (RemoteException gone) { return false; }
             IBinder.DeathRecipient previousDeath = listenerDeath;
             discardQueuedEvents();
             PEER.attach(next);
+            listenerRegistrations.incrementAndGet();
             listenerDeath = death;
             unlink(current, previousDeath);
             enqueue(Event.REGISTER);
@@ -293,9 +301,10 @@ public final class IntegrationManager {
         } catch (Exception missing) { return false; }
     }
 
-    private static void peerGone(Registration<IBinder> expected) {
+    private static void peerGone(Registration<IBinder> expected, boolean death) {
         synchronized (IntegrationManager.class) {
             if (!PEER.current(expected)) return;
+            if (death) listenerDeaths.incrementAndGet();
             clearListener();
         }
         TunnelController.onIntegrationChanged();
@@ -352,7 +361,7 @@ public final class IntegrationManager {
         Bundle remote = requestPeer(expected, query, sequence);
         if (remote.isEmpty() || !PEER.currentReply(expected, sequence)) return new Bundle();
         PeerState.Update update = null;
-        if (query == 1 && remote.containsKey("is_core_functionality_working")) {
+        if (query == 1 && remote.get("is_core_functionality_working") instanceof Boolean) {
             update = PEER.update(expected, sequence, remote.getBoolean("is_core_functionality_working"));
             if (update == PeerState.Update.STALE) return new Bundle();
         }
@@ -393,6 +402,8 @@ public final class IntegrationManager {
     }
     private static Bundle requestPeer(Registration<IBinder> peer, byte query, long sequence) {
         if (peer == null) return new Bundle();
+        boolean validState = false;
+        if (query == 1) peerQueries.incrementAndGet();
         Parcel request = Parcel.obtain(), reply = Parcel.obtain();
         try {
             request.writeInterfaceToken(LISTENER);
@@ -401,11 +412,16 @@ public final class IntegrationManager {
             reply.readException();
             Bundle result = reply.readInt() != 0 ? Bundle.CREATOR.createFromParcel(reply) : new Bundle();
             result.setClassLoader(IntegrationManager.class.getClassLoader());
+            validState = query == 1 && result.get("is_core_functionality_working") instanceof Boolean;
             return PEER.current(peer) ? result : new Bundle();
         } catch (Exception failed) {
-            if (PEER.currentReply(peer, sequence)) peerGone(peer);
+            if (PEER.currentReply(peer, sequence)) peerGone(peer, false);
             return new Bundle();
-        } finally { request.recycle(); reply.recycle(); }
+        } finally {
+            if (query == 1 && !validState) peerQueryFailures.incrementAndGet();
+            request.recycle();
+            reply.recycle();
+        }
     }
 
     private static void signalPeer(Registration<IBinder> peer, byte query) {
@@ -416,7 +432,7 @@ public final class IntegrationManager {
             request.writeByte(query);
             peer.binder.transact(2, request, reply, 0);
             reply.readException();
-        } catch (Exception failed) { peerGone(peer); }
+        } catch (Exception failed) { peerGone(peer, false); }
         finally { request.recycle(); reply.recycle(); }
     }
 
@@ -430,7 +446,7 @@ public final class IntegrationManager {
             peer.binder.transact(3, request, reply, 0);
             reply.readException();
             if (reply.readInt() != 0) local.readFromParcel(reply);
-        } catch (Exception failed) { peerGone(peer); }
+        } catch (Exception failed) { peerGone(peer, false); }
         finally { request.recycle(); reply.recycle(); }
     }
 }

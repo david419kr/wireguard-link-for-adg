@@ -332,7 +332,8 @@ func (s *socksServer) udpAssociate(control net.Conn, declaredHost string, declar
 		flow := flows[key]
 		count := len(flows)
 		mu.Unlock()
-		if flow == nil {
+		newFlow := flow == nil
+		if newFlow {
 			if count >= 128 {
 				continue
 			}
@@ -350,7 +351,6 @@ func (s *socksServer) udpAssociate(control net.Conn, declaredHost string, declar
 				continue
 			}
 			address := addressBytes(addr)
-			udpFlows.Add(1)
 			flow = &idleConn{Conn: remote}
 			mu.Lock()
 			flows[key] = flow
@@ -388,6 +388,8 @@ func (s *socksServer) udpAssociate(control net.Conn, declaredHost string, declar
 				delete(flows, key)
 			}
 			mu.Unlock()
+		} else if newFlow {
+			udpFlows.Add(1)
 		}
 	}
 }

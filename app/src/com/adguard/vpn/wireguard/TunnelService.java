@@ -51,7 +51,8 @@ public final class TunnelService extends VpnService {
         if (engineStarts.get() > 0)
             out.println("tcpFlows=" + NativeEngine.flowCount(false) + " udpFlows=" + NativeEngine.flowCount(true));
         out.println("networkEvents=" + networkEvents + " rebinds=" + rebinds + " rebindFailures=" + rebindFailures);
-        out.println("syncRequests=" + IntegrationManager.syncRequests() + " peerTimeouts=" + peerTimeouts);
+        out.println("peerTimeouts=" + peerTimeouts);
+        IntegrationManager.dump(out);
     }
 
     private HandlerThread thread;

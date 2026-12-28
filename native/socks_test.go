@@ -290,6 +290,7 @@ func TestUDPFlowEarlyClose(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			local, peer := net.Pipe()
 			defer peer.Close()
+			before := udpFlows.Load()
 			f := &earlyUDP{Conn: local, missing: mode == "missing address", failWrite: mode == "first write error",
 				queried: make(chan struct{}), wrote: make(chan struct{}), closed: make(chan struct{})}
 			s, err := listenSocks("127.0.0.1:0", "test", "secret", func(context.Context, string, string, uint16) (net.Conn, error) { return f, nil })
@@ -323,6 +324,9 @@ func TestUDPFlowEarlyClose(t *testing.T) {
 			case <-f.queried:
 			default:
 				t.Fatal("flow was published before address lookup")
+			}
+			if (f.missing || f.failWrite) && udpFlows.Load() != before {
+				t.Fatal("failed initial datagram counted as a UDP flow")
 			}
 			if f.missing {
 				select {
