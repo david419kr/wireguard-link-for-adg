@@ -40,8 +40,9 @@ public final class TunnelTileService extends TileService {
     private void refresh() {
         Tile tile = getQsTile();
         if (tile == null) return;
-        String name = TunnelController.selectedName();
-        tile.setLabel(TunnelController.selectedId() == null ? getString(com.adguard.vpn.R.string.app_name) : name);
+        WireGuardProfile profile = TunnelController.displayProfile();
+        String name = profile == null ? getString(com.adguard.vpn.R.string.app_name) : profile.name;
+        tile.setLabel(name);
         tile.setState(TunnelController.isEnabled() ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE);
         tile.setIcon(Icon.createWithResource(this, com.adguard.vpn.R.drawable.ic_shield_status));
         if (Build.VERSION.SDK_INT >= 29) tile.setSubtitle(TunnelController.status());

@@ -220,10 +220,9 @@ public final class MainActivity extends Activity {
     private void refresh() {
         if (selected == null) return;
         try {
-            List<WireGuardProfile> profiles = store.list();
-            String chosen = TunnelController.selectedId();
-            String name = null;
-            for (WireGuardProfile profile : profiles) if (profile.id.equals(chosen)) name = profile.name;
+            ProfileStore.Snapshot snapshot = store.snapshot();
+            String chosen = snapshot.selected == null ? null : snapshot.selected.id;
+            String name = snapshot.selected == null ? null : snapshot.selected.name;
             selected.setText(name == null || name.isEmpty() ? UiText.t(this, "터널을 선택하세요") : name);
             state.setText(TunnelController.status());
             state.setTextColor(TunnelController.isConnected() ? accent : secondary);
@@ -251,7 +250,7 @@ public final class MainActivity extends Activity {
             }
             updating = true; integration.setChecked(IntegrationManager.isEnabled()); updating = false;
             integrationStatus.setText(IntegrationManager.status());
-            refreshRows(profiles, chosen);
+            refreshRows(snapshot.profiles, chosen);
         } catch (Exception ignored) { showStorageError(); }
     }
 

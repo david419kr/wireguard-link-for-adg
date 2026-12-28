@@ -71,10 +71,21 @@ public final class ProfileStore {
         synchronized (LOCK) { return profiles(read()); }
     }
 
-    public WireGuardProfile get(String id) {
-        if (id == null) return null;
-        for (WireGuardProfile profile : list()) if (profile.id.equals(id)) return profile;
-        return null;
+    static final class Snapshot {
+        final List<WireGuardProfile> profiles;
+        final WireGuardProfile selected;
+
+        Snapshot(JSONObject state) {
+            profiles = profiles(state);
+            String id = state.optString("selected", "");
+            WireGuardProfile found = null;
+            for (WireGuardProfile profile : profiles) if (profile.id.equals(id)) { found = profile; break; }
+            selected = found;
+        }
+    }
+
+    Snapshot snapshot() {
+        synchronized (LOCK) { return new Snapshot(read()); }
     }
 
     public String selectedId() {

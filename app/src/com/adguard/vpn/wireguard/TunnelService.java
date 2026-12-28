@@ -128,13 +128,13 @@ public final class TunnelService extends VpnService {
                 closeEngine();
                 IntegrationManager.ensureConnection();
                 TunnelController.update(false, "AdG 연동 상태 확인 중", "AdG 통합");
-                showNotification();
+                showNotification(profile);
                 IntegrationManager.awaitInitialState(1500);
                 if (!IntegrationManager.isPeerReady()) {
                     peerTimeouts.incrementAndGet();
                     closeEngine();
                     TunnelController.update(false, "AdG를 열거나 연동을 꺼주세요", "AdG 통합");
-                    showNotification();
+                    showNotification(profile);
                     retryLater();
                     return;
                 }
@@ -149,14 +149,14 @@ public final class TunnelService extends VpnService {
             String mode = wantedProxy ? "AdG 통합" : "WireGuard VPN";
             if (handle != 0 && proxy == wantedProxy && profile.id.equals(runningProfile) && profile.config.equals(runningConfig)) {
                 retries = 0;
-                showNotification(); return;
+                showNotification(profile); return;
             }
             closeEngine();
             TunnelController.update(false, "연결 중", mode);
-            showNotification();
+            showNotification(profile);
             if (!wantedProxy && VpnService.prepare(this) != null) {
                 TunnelController.update(false, "VPN 권한이 필요합니다 · 앱을 열어 주세요", mode);
-                showNotification();
+                showNotification(profile);
                 return;
             }
             Config cfg;
@@ -199,7 +199,7 @@ public final class TunnelService extends VpnService {
             retries = 0;
             if (proxy) { vpnRevoked = false; worker.removeCallbacks(revokeTimeout); }
             TunnelController.update(true, "연결됨", mode);
-            showNotification();
+            showNotification(profile);
         } catch (LinkageError unavailable) {
             permanentFailure();
         } catch (Exception failure) {
@@ -299,33 +299,35 @@ public final class TunnelService extends VpnService {
         TunnelController.update(false, "연결 해제됨", TunnelController.modeKey());
         // Keep a dismissible reconnect action without keeping the service in the foreground.
         if (foreground) { stopForeground(STOP_FOREGROUND_DETACH); foreground = false; }
-        getSystemService(NotificationManager.class).notify(NOTIFICATION, notification(false));
+        getSystemService(NotificationManager.class).notify(NOTIFICATION, notification(false, TunnelController.displayProfile()));
         notifications.incrementAndGet();
         stopSelf();
     }
-    private synchronized void showNotification() {
+    private void showNotification() { showNotification(TunnelController.displayProfile()); }
+
+    private synchronized void showNotification(WireGuardProfile profile) {
         if (destroyed) return;
-        Notification next = notification(foreground);
+        Notification next = notification(foreground, profile);
         if (next == null) return;
         startForeground(NOTIFICATION, next);
         notifications.incrementAndGet();
         foreground = true;
     }
-    private Notification notification(boolean skipUnchanged) {
-        Intent open = new Intent().setClassName(this, "com.adguard.vpn.wireguard.MainActivity")
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        PendingIntent action = PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    private Notification notification(boolean skipUnchanged, WireGuardProfile profile) {
         boolean connected = ConnectionVisuals.active(TunnelController.isConnected(),
-                TunnelController.selectedId(), TunnelController.connectedId());
+                profile == null ? null : profile.id, TunnelController.connectedId());
         boolean enabled = TunnelController.isEnabled();
         String title = TunnelController.status();
-        String text = TunnelController.selectedName() + " · " + TunnelController.mode();
+        String text = profile == null ? TunnelController.mode() : profile.name + " · " + TunnelController.mode();
         if (skipUnchanged && connected == lastActive && enabled == lastEnabled
                 && title.equals(lastTitle) && text.equals(lastText)) return null;
         lastActive = connected;
         lastEnabled = enabled;
         lastTitle = title;
         lastText = text;
+        Intent open = new Intent().setClassName(this, "com.adguard.vpn.wireguard.MainActivity")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        PendingIntent action = PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         int icon = getResources().getIdentifier(connected ? "ic_shield_status" : "ic_shield_inactive", "drawable", getPackageName());
         if (icon == 0) icon = android.R.drawable.ic_lock_lock;
         Bundle iconPolicy = new Bundle();

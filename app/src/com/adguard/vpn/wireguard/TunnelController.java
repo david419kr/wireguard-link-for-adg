@@ -58,7 +58,7 @@ public final class TunnelController {
         init(source);
         IntegrationManager.init(context);
         if (value) IntegrationManager.ensureConnection();
-        if (value && profiles.get(profiles.selectedId()) == null)
+        if (value && profiles.snapshot().selected == null)
             throw new IllegalStateException(UiText.t(context, "먼저 터널을 선택해 주세요."));
         enabled = value;
         preferences.edit().putBoolean("enabled", value).commit();
@@ -75,11 +75,9 @@ public final class TunnelController {
     public static boolean isConnected() { return connected; }
     public static String connectedId() { return connectedProfile; }
     public static String selectedId() { return profiles == null ? null : profiles.selectedId(); }
-    public static String selectedName() {
-        try {
-            WireGuardProfile profile = profiles == null ? null : profiles.get(profiles.selectedId());
-            return profile == null ? UiText.t(context, "터널을 선택해 주세요") : profile.name;
-        } catch (RuntimeException unavailable) { return UiText.t(context, "터널 저장소 오류"); }
+    static WireGuardProfile displayProfile() {
+        try { return profiles == null ? null : selectedProfile(); }
+        catch (IllegalStateException unavailable) { return null; }
     }
     public static String status() { return UiText.t(context, state); }
     public static String mode() { return UiText.t(context, transport); }
@@ -110,7 +108,7 @@ public final class TunnelController {
     }
 
     static boolean integrated() { return IntegrationManager.isEnabled() && IntegrationManager.isAdGuardWorking(); }
-    static WireGuardProfile selectedProfile() { return profiles.get(profiles.selectedId()); }
+    static WireGuardProfile selectedProfile() { return profiles.snapshot().selected; }
     static synchronized void attach(TunnelService value) { service = value; }
     static synchronized void detach(TunnelService value) { if (service == value) service = null; }
     static void update(boolean active, String message, String mode) {
