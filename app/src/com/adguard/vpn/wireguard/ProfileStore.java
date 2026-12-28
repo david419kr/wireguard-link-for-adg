@@ -39,6 +39,7 @@ import java.util.UUID;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.zip.ZipEntry;
+import java.util.zip.ZipException;
 import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
 import javax.crypto.Cipher;
@@ -112,7 +113,15 @@ public final class ProfileStore {
             bytes = readBounded(stream, qrImage ? MAX_IMAGE : MAX_ARCHIVE);
         }
         if (qrImage) return importText(name, decodeImage(bytes));
-        return commit(decodeImport(bytes, name));
+        List<WireGuardProfile> imported;
+        try {
+            imported = decodeImport(bytes, name);
+        } catch (ZipException unsupported) {
+            byte[] normalized = NativeEngine.normalizeStored(bytes);
+            if (normalized == null) throw unsupported;
+            imported = decodeImport(normalized, name);
+        }
+        return commit(imported);
     }
 
     public void delete(String id) {
@@ -209,6 +218,9 @@ public final class ProfileStore {
                 ZipEntry entry;
                 while ((entry = zip.getNextEntry()) != null) {
                     if (++entries > MAX_ENTRIES) throw new IOException(UiText.t("ZIP 항목이 너무 많습니다."));
+                    // Android reports an unknown length instead of throwing for this ZIP variant.
+                    if (entry.getMethod() == ZipEntry.STORED && entry.getSize() < 0)
+                        throw new ZipException("Unknown stored entry size");
                     byte[] data = readBounded(zip, MAX_CONFIG);
                     total += data.length;
                     if (total > MAX_ARCHIVE) throw new IOException(UiText.t("ZIP의 압축 해제 크기가 너무 큽니다."));

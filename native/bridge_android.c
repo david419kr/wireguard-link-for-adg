@@ -42,6 +42,19 @@ JNIEXPORT jstring JNICALL JNI(startSocks)(JNIEnv *env,jclass klass,jlong handle,
     return string_result(env,result);
 }
 JNIEXPORT void JNICALL JNI(stop)(JNIEnv *env,jclass klass,jlong handle) {wgStop(handle);}
+JNIEXPORT jbyteArray JNICALL JNI(normalizeStored)(JNIEnv *env,jclass klass,jbyteArray archive) {
+    jsize size = (*env)->GetArrayLength(env, archive);
+    jbyte *input = (*env)->GetByteArrayElements(env, archive, NULL);
+    if (!input) return NULL;
+    int length = 0;
+    void *output = wgNormalizeStored(input, size, &length);
+    (*env)->ReleaseByteArrayElements(env, archive, input, JNI_ABORT);
+    if (!output) return NULL;
+    jbyteArray result = (*env)->NewByteArray(env, length);
+    if (result) (*env)->SetByteArrayRegion(env, result, 0, length, output);
+    free(output);
+    return result;
+}
 JNIEXPORT jint JNICALL JNI(pingDNS)(JNIEnv *env,jclass klass,jlong handle) {return wgPingDNS(handle);}
 JNIEXPORT jstring JNICALL JNI(statistics)(JNIEnv *env,jclass klass,jlong handle) {return string_result(env,wgStats(handle));}
 JNIEXPORT jstring JNICALL JNI(lastError)(JNIEnv *env,jclass klass) {return string_result(env,wgLastError());}

@@ -7,6 +7,17 @@ package main
 #include <stdlib.h>
 */
 import "C"
+import "unsafe"
+
+//export wgNormalizeStored
+func wgNormalizeStored(input unsafe.Pointer, size C.int, length *C.int) unsafe.Pointer {
+	output := normalizeStored(unsafe.Slice((*byte)(input), int(size)))
+	if len(output) == 0 {
+		return nil
+	}
+	*length = C.int(len(output))
+	return C.CBytes(output)
+}
 
 //export wgStart
 func wgStart(uapi, addresses, dns *C.char, mtu, fd C.int) C.ulonglong {
