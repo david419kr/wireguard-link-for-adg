@@ -4,6 +4,7 @@
 package com.adguard.vpn.wireguard;
 
 import android.content.Context;
+import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.net.Uri;
@@ -50,6 +51,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 public final class ProfileStore {
+    static final String ACTION_IMPORTED = "com.adguard.vpn.wireguard.IMPORTED";
     private static final Object LOCK = new Object();
     private static final String KEY_ALIAS = "adguard.wireguard.profiles.v1";
     private static final int MAX_CONFIG = 256 * 1024;
@@ -256,10 +258,10 @@ public final class ProfileStore {
     }
 
     private List<WireGuardProfile> commit(List<WireGuardProfile> incoming) throws IOException {
+        List<WireGuardProfile> added = new ArrayList<>();
         synchronized (LOCK) {
             JSONObject state = read();
             List<WireGuardProfile> existing = profiles(state);
-            List<WireGuardProfile> added = new ArrayList<>();
             for (WireGuardProfile candidate : incoming) {
                 boolean duplicate = false;
                 for (WireGuardProfile prior : existing) if (prior.config.equals(candidate.config)) duplicate = true;
@@ -276,9 +278,12 @@ public final class ProfileStore {
             for (WireGuardProfile profile : existing) array.put(json(profile));
             try { state.put("profiles", array); }
             catch (Exception ignored) { throw storageError(); }
-            if (!added.isEmpty()) write(state);
-            return added;
+            if (added.isEmpty()) return added;
+            write(state);
         }
+        // The importing activity may have been recreated while reading the URI.
+        context.sendBroadcast(new Intent(ACTION_IMPORTED).setPackage(context.getPackageName()));
+        return added;
     }
 
     private static boolean containsName(List<WireGuardProfile> profiles, String name) {

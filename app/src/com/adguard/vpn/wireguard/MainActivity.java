@@ -74,7 +74,11 @@ public final class MainActivity extends Activity {
     private int pageColor, surface, foreground, secondary, outline;
     private final int accent = 0xff76a645, red = 0xffef5350;
     private final BroadcastReceiver stateChanges = new BroadcastReceiver() {
-        @Override public void onReceive(Context context, Intent intent) { refreshState(); }
+        @Override public void onReceive(Context context, Intent intent) {
+            if (ProfileStore.ACTION_IMPORTED.equals(intent.getAction())) {
+                if (!busy) refresh();
+            } else refreshState();
+        }
     };
 
     private void refreshState() {
@@ -195,6 +199,7 @@ public final class MainActivity extends Activity {
         resumed = true;
         CompatibilityShortcuts.refresh(this);
         IntentFilter filter = new IntentFilter(TunnelController.ACTION_STATE);
+        filter.addAction(ProfileStore.ACTION_IMPORTED);
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(stateChanges, filter, Context.RECEIVER_NOT_EXPORTED);
         else registerReceiver(stateChanges, filter);
         refreshState();
