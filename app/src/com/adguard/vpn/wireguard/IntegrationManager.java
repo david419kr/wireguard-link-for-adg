@@ -195,7 +195,7 @@ public final class IntegrationManager {
             if (current != null && binder.equals(current.binder)) return true;
             // Keep the current registration intact until the replacement can be monitored.
             Registration<IBinder> next = new Registration<>(binder);
-            IBinder.DeathRecipient death = () -> peerGone(next, true);
+            IBinder.DeathRecipient death = () -> peerGone(next, true, 0);
             try { binder.linkToDeath(death, 0); }
             catch (RemoteException gone) { return false; }
             IBinder.DeathRecipient previousDeath = listenerDeath;
@@ -236,8 +236,10 @@ public final class IntegrationManager {
                 if (pending.isEmpty()) { drain = null; return; }
                 event = pending.iterator().next();
                 pending.remove(event);
-                initial = event == Event.REGISTER || event == Event.RETRY;
-                if (initial && !PEER.beginInitialQuery(expected)) continue;
+                initial = (event == Event.REGISTER || event == Event.RETRY) && PEER.beginInitialQuery(expected);
+                // A synchronous callback may already have supplied state. Registration
+                // still needs to synchronize preferences in that case.
+                if (event == Event.RETRY && !initial) continue;
             }
             try {
                 switch (event) {
@@ -301,9 +303,9 @@ public final class IntegrationManager {
         } catch (Exception missing) { return false; }
     }
 
-    private static void peerGone(Registration<IBinder> expected, boolean death) {
+    private static void peerGone(Registration<IBinder> expected, boolean death, long sequence) {
         synchronized (IntegrationManager.class) {
-            if (!PEER.current(expected)) return;
+            if (!PEER.currentReply(expected, sequence)) return;
             if (death) listenerDeaths.incrementAndGet();
             clearListener();
         }
@@ -360,40 +362,40 @@ public final class IntegrationManager {
         long sequence = query == 1 ? PEER.beginRequest(expected) : 0;
         Bundle remote = requestPeer(expected, query, sequence);
         if (remote.isEmpty() || !PEER.currentReply(expected, sequence)) return new Bundle();
-        PeerState.Update update = null;
-        if (query == 1 && remote.get("is_core_functionality_working") instanceof Boolean) {
-            update = PEER.update(expected, sequence, remote.getBoolean("is_core_functionality_working"));
-            if (update == PeerState.Update.STALE) return new Bundle();
-        }
         Bundle local = localBundle(query);
-        if (remote.containsKey("integration_sync_last_time")) {
-            long remoteTime = remote.getLong("integration_sync_last_time", 0);
-            long localTime = local.getLong("integration_sync_last_time", 0);
-            boolean enabled = mergeEnabled(local.getBoolean("integration_enabled", true), localTime,
-                    remote.getBoolean("integration_enabled", true), remoteTime);
-            long stamp = Math.max(remoteTime, localTime);
-            if (stamp == 0) stamp = System.currentTimeMillis();
-            boolean changed;
-            synchronized (IntegrationManager.class) {
-                if (!PEER.currentReply(expected, sequence)) return new Bundle();
-                changed = isEnabled() != enabled;
-                preferences.edit().putBoolean("enabled", enabled).putLong("changed", stamp).apply();
+        boolean changed = false;
+        boolean hasState = query == 1 && remote.get("is_core_functionality_working") instanceof Boolean;
+        synchronized (IntegrationManager.class) {
+            if (!PEER.currentReply(expected, sequence)) return new Bundle();
+            if (hasState) {
+                PeerState.Update update = PEER.update(expected, sequence, remote.getBoolean("is_core_functionality_working"));
+                if (update == PeerState.Update.STALE) return new Bundle();
+                changed = update == PeerState.Update.CHANGED;
             }
-            local.putBoolean("integration_enabled", enabled);
-            local.putLong("integration_sync_last_time", stamp);
-            remote.putBoolean("integration_enabled", enabled);
-            remote.putLong("integration_sync_last_time", stamp);
-            if (changed) TunnelController.onIntegrationChanged();
+            if (remote.containsKey("integration_sync_last_time")) {
+                long remoteTime = remote.getLong("integration_sync_last_time", 0);
+                long localTime = preferences.getLong("changed", 0);
+                boolean enabled = mergeEnabled(isEnabled(), localTime,
+                        remote.getBoolean("integration_enabled", true), remoteTime);
+                long stamp = Math.max(remoteTime, localTime);
+                if (stamp == 0) stamp = System.currentTimeMillis();
+                changed |= isEnabled() != enabled;
+                preferences.edit().putBoolean("enabled", enabled).putLong("changed", stamp).apply();
+                local.putBoolean("integration_enabled", enabled);
+                local.putLong("integration_sync_last_time", stamp);
+                remote.putBoolean("integration_enabled", enabled);
+                remote.putLong("integration_sync_last_time", stamp);
+            }
+            if (hasState) {
+                int state = workState(isEnabled(), PEER.working(), TunnelController.isConnected());
+                local.putInt("work_state", state);
+                remote.putInt("work_state", state);
+            }
         }
-        if (update != null) {
-            int state = workState(isEnabled(), PEER.working(), TunnelController.isConnected());
-            local.putInt("work_state", state);
-            remote.putInt("work_state", state);
-            synchronized (READY) { READY.notifyAll(); }
-            if (update == PeerState.Update.CHANGED) TunnelController.onIntegrationChanged();
-        }
+        if (hasState) synchronized (READY) { READY.notifyAll(); }
+        if (changed) TunnelController.onIntegrationChanged();
         if (!PEER.currentReply(expected, sequence)) return new Bundle();
-        sendPeerBundle(expected, query, local);
+        sendPeerBundle(expected, query, local, sequence);
         return PEER.currentReply(expected, sequence) ? remote : new Bundle();
     }
 
@@ -415,7 +417,7 @@ public final class IntegrationManager {
             validState = query == 1 && result.get("is_core_functionality_working") instanceof Boolean;
             return PEER.current(peer) ? result : new Bundle();
         } catch (Exception failed) {
-            if (PEER.currentReply(peer, sequence)) peerGone(peer, false);
+            peerGone(peer, false, sequence);
             return new Bundle();
         } finally {
             if (query == 1 && !validState) peerQueryFailures.incrementAndGet();
@@ -432,11 +434,11 @@ public final class IntegrationManager {
             request.writeByte(query);
             peer.binder.transact(2, request, reply, 0);
             reply.readException();
-        } catch (Exception failed) { peerGone(peer, false); }
+        } catch (Exception failed) { peerGone(peer, false, 0); }
         finally { request.recycle(); reply.recycle(); }
     }
 
-    private static void sendPeerBundle(Registration<IBinder> peer, byte query, Bundle local) {
+    private static void sendPeerBundle(Registration<IBinder> peer, byte query, Bundle local, long sequence) {
         Parcel request = Parcel.obtain(), reply = Parcel.obtain();
         try {
             request.writeInterfaceToken(LISTENER);
@@ -446,7 +448,7 @@ public final class IntegrationManager {
             peer.binder.transact(3, request, reply, 0);
             reply.readException();
             if (reply.readInt() != 0) local.readFromParcel(reply);
-        } catch (Exception failed) { peerGone(peer, false); }
+        } catch (Exception failed) { peerGone(peer, false, sequence); }
         finally { request.recycle(); reply.recycle(); }
     }
 }
