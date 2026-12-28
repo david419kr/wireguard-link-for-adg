@@ -13,15 +13,24 @@ final class RouteMonitor extends NetworkCallback {
     private final Runnable changed;
     private Network selected;
     private boolean validated;
+    private int vpnTransports = -1;
 
     RouteMonitor(Runnable changed) { this.changed = changed; }
 
     @Override public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
-        if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-                || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+            // On API 28–30 the default VPN can stay up while its advertised
+            // underlying transport changes between two already validated networks.
             selected = null;
+            int transports = (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ? 1 : 0)
+                    | (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ? 2 : 0)
+                    | (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ? 4 : 0);
+            if (vpnTransports != -1 && vpnTransports != transports) changed.run();
+            vpnTransports = transports;
             return;
         }
+        if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) return;
+        vpnTransports = -1;
         boolean valid = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
         if (network.equals(selected) && valid == validated) return;
         selected = network;
