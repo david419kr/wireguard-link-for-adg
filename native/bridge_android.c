@@ -42,6 +42,7 @@ JNIEXPORT jstring JNICALL JNI(startSocks)(JNIEnv *env,jclass klass,jlong handle,
     return string_result(env,result);
 }
 JNIEXPORT void JNICALL JNI(stop)(JNIEnv *env,jclass klass,jlong handle) {wgStop(handle);}
+JNIEXPORT jint JNICALL JNI(pingDNS)(JNIEnv *env,jclass klass,jlong handle) {return wgPingDNS(handle);}
 JNIEXPORT jstring JNICALL JNI(statistics)(JNIEnv *env,jclass klass,jlong handle) {return string_result(env,wgStats(handle));}
 JNIEXPORT jstring JNICALL JNI(lastError)(JNIEnv *env,jclass klass) {return string_result(env,wgLastError());}
 JNIEXPORT jintArray JNICALL JNI(sockets)(JNIEnv *env,jclass klass,jlong handle) {

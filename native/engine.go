@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/device"
@@ -20,13 +22,14 @@ import (
 )
 
 type engine struct {
-	mu     sync.Mutex
-	dev    *device.Device
-	bind   *conn.StdNetBind
-	stack  *netstack.Net
-	socks  *socksServer
-	dns    bool
-	closed bool
+	mu         sync.Mutex
+	dev        *device.Device
+	bind       *conn.StdNetBind
+	stack      *netstack.Net
+	socks      *socksServer
+	dns        []netip.Addr
+	pingTarget netip.Addr
+	closed     bool
 }
 
 var registry = struct {
@@ -105,7 +108,7 @@ func startEngine(uapi, local, dns string, mtu, fd int) uint64 {
 		d.Close()
 		return fail("Cannot activate WireGuard")
 	}
-	e := &engine{dev: d, bind: bind, stack: network, dns: len(servers) > 0}
+	e := &engine{dev: d, bind: bind, stack: network, dns: servers}
 	registry.Lock()
 	registry.next++
 	id := registry.next
@@ -190,7 +193,7 @@ func startProxy(id uint64, host string, port int, user, password, allowed string
 		ip, err := netip.ParseAddr(host)
 		if err != nil {
 			var ips []string
-			if e.dns {
+			if len(e.dns) > 0 {
 				ips, err = e.stack.LookupContextHost(ctx, host)
 			} else {
 				ips, err = net.DefaultResolver.LookupHost(ctx, host)
@@ -216,7 +219,53 @@ func startProxy(id uint64, host string, port int, user, password, allowed string
 		return "Cannot bind local SOCKS port"
 	}
 	e.socks = s
+	for _, server := range e.dns {
+		for _, prefix := range prefixes {
+			if prefix.Contains(server) && server.IsGlobalUnicast() {
+				e.pingTarget = server
+				return ""
+			}
+		}
+	}
 	return ""
+}
+
+// Only the integrated netstack has a guaranteed in-tunnel path. Never fall
+// back to the device network or send traffic to an unconfigured third party.
+func pingDNS(id uint64) int {
+	e := getEngine(id)
+	if e == nil {
+		return -2
+	}
+	e.mu.Lock()
+	target := e.pingTarget
+	if e.closed || !target.IsValid() || e.stack == nil {
+		e.mu.Unlock()
+		return -2
+	}
+	conn, err := e.stack.DialPingAddr(netip.Addr{}, target)
+	e.mu.Unlock()
+	if err != nil {
+		return -1
+	}
+	defer conn.Close()
+	request := []byte{8, 0, 0, 0, 0, 0, 0, 1, 'W', 'G'}
+	replyType := byte(0)
+	if target.Is6() {
+		request[0], replyType = 128, 129
+	}
+	start := time.Now()
+	conn.SetReadDeadline(start.Add(3 * time.Second))
+	if _, err := conn.Write(request); err != nil {
+		return -1
+	}
+	var reply [64]byte
+	n, from, err := conn.ReadFrom(reply[:])
+	if err != nil || n != len(request) || from.String() != target.String() ||
+		reply[0] != replyType || reply[1] != 0 || !bytes.Equal(reply[6:n], request[6:]) {
+		return -1
+	}
+	return max(1, int(time.Since(start).Round(time.Millisecond).Milliseconds()))
 }
 
 func stats(id uint64) string {

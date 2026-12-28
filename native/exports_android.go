@@ -25,6 +25,9 @@ func wgStartSocks(id C.ulonglong, host *C.char, port C.int, user, password, allo
 //export wgStop
 func wgStop(id C.ulonglong) { stopEngine(uint64(id)) }
 
+//export wgPingDNS
+func wgPingDNS(id C.ulonglong) C.int { return C.int(pingDNS(uint64(id))) }
+
 //export wgStats
 func wgStats(id C.ulonglong) *C.char { return C.CString(stats(uint64(id))) }
 

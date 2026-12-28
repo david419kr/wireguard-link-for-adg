@@ -55,6 +55,8 @@ public final class MainActivity extends Activity {
     private LinearLayout rows;
     private TextView selected, state, mode, connect, count, integrationStatus, importButton, exportButton;
     private Switch integration;
+    private TextView ping;
+    private long displayedEngine;
     private boolean updating, busy, permissionRequest, notificationAsked, storageErrorShown;
     private Boolean paintedEnabled;
     private String query = "", rowSignature = "";
@@ -120,8 +122,15 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams nameSpace = new LinearLayout.LayoutParams(0, -2, 1);
         nameSpace.leftMargin = dp(14); focusLine.addView(names, nameSpace);
         focusLine.setMinimumHeight(dp(64)); focus.addView(focusLine);
-        state = label(UiText.t(this, "연결 해제됨"), 14, secondary, false); add(focus, state, 12, -2);
-        mode = label(UiText.t(this, "독립 VPN"), 12, secondary, false); add(focus, mode, 5, -2);
+        LinearLayout connection = row(), details = column();
+        state = label(UiText.t(this, "연결 해제됨"), 14, secondary, false); add(details, state, 0, -2);
+        mode = label(UiText.t(this, "독립 VPN"), 12, secondary, false); add(details, mode, 5, -2);
+        connection.addView(details, new LinearLayout.LayoutParams(0, -2, 1));
+        ping = action(UiText.t(this, "DNS 핑"), false, view -> measurePing());
+        ping.setTextSize(13); ping.setMinHeight(dp(48)); ping.setMinWidth(dp(90));
+        ping.setVisibility(View.GONE);
+        connection.addView(ping, new LinearLayout.LayoutParams(-2, -2));
+        add(focus, connection, 12, -2);
         add(page, focus, 12, -2);
         connect = action(UiText.t(this, "연결"), true, view -> toggleConnection());
         connect.setTextSize(17); add(page, connect, 14, dp(54));
@@ -179,8 +188,15 @@ public final class MainActivity extends Activity {
             selected.setText(name == null || name.isEmpty() ? UiText.t(this, "터널을 선택하세요") : name);
             state.setText(TunnelController.status());
             state.setTextColor(TunnelController.isConnected() ? accent : secondary);
-            focusShield.setActive(ConnectionVisuals.active(TunnelController.isConnected(),
-                    chosen, TunnelController.connectedId()));
+            boolean active = ConnectionVisuals.active(TunnelController.isConnected(), chosen, TunnelController.connectedId());
+            focusShield.setActive(active);
+            long engine = active ? TunnelController.engineId() : 0;
+            if (displayedEngine != engine) {
+                displayedEngine = engine;
+                ping.setEnabled(true);
+                ping.setText(UiText.t(this, "DNS 핑"));
+            }
+            ping.setVisibility(engine != 0 && TunnelController.integrated() ? View.VISIBLE : View.GONE);
             mode.setText(TunnelController.mode());
             boolean enabled = TunnelController.isEnabled();
             if (paintedEnabled == null || paintedEnabled != enabled) {
@@ -246,6 +262,24 @@ public final class MainActivity extends Activity {
                 add(rows, empty, 0, -2);
             }
         } catch (Exception ignored) { showStorageError(); }
+    }
+
+    private void measurePing() {
+        long engine = displayedEngine;
+        if (engine == 0 || engine != TunnelController.engineId()) return;
+        ping.setEnabled(false);
+        ping.setText(UiText.t(this, "측정 중…"));
+        files.execute(() -> {
+            int ms = NativeEngine.pingDNS(engine);
+            main.post(() -> {
+                if (isDestroyed() || isFinishing() || engine != displayedEngine
+                        || engine != TunnelController.engineId()) return;
+                ping.setEnabled(true);
+                ping.setText(ms > 0 ? UiText.format(this, "%d ms ↻", ms) : UiText.t(this, "DNS 핑"));
+                if (ms == -2) toast(UiText.t(this, "터널 경로에 포함된 DNS 서버가 없습니다."));
+                else if (ms <= 0) toast(UiText.t(this, "DNS 서버가 핑에 응답하지 않았습니다. ICMP가 차단됐을 수 있습니다."));
+            });
+        });
     }
 
     private void toggleConnection() {

@@ -166,6 +166,11 @@ final class UiText {
         EN.put("이름은 80자 이하로 입력해 주세요.", "Use a name of 80 characters or fewer.");
         EN.put("이름에 제어 문자를 사용할 수 없습니다.", "Control characters are not allowed in tunnel names.");
         EN.put("터널 수정", "Tunnel edit");
+        EN.put("DNS 핑", "DNS ping");
+        EN.put("측정 중…", "Measuring…");
+        EN.put("%d ms ↻", "%d ms ↻");
+        EN.put("터널 경로에 포함된 DNS 서버가 없습니다.", "No configured DNS server is routed through the tunnel.");
+        EN.put("DNS 서버가 핑에 응답하지 않았습니다. ICMP가 차단됐을 수 있습니다.", "No ping reply from the DNS server. ICMP may be blocked.");
     }
     static Locale locale(Context context) {
         if (context != null) {

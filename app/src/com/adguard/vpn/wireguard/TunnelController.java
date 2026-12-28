@@ -98,6 +98,11 @@ public final class TunnelController {
     public static synchronized int proxyPort() { return port; }
     public static synchronized String proxyUsername() { return username; }
     public static synchronized String proxyPassword() { return password; }
+    static long engineId() {
+        TunnelService current = service;
+        return connected && current != null ? current.engineId() : 0;
+    }
+
     /** Only aggregate byte counters and handshake timestamps, never configuration or key material. */
     public static String statistics() {
         TunnelService current = service;

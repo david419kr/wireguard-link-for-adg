@@ -8,6 +8,7 @@ final class NativeEngine {
     static native long start(String uapi, String addressesCsv, String dnsCsv, int mtu, int tunFd);
     static native String startSocks(long handle, String host, int port, String username, String password, String allowedIpsCsv);
     static native void stop(long handle);
+    static native int pingDNS(long handle);
     static native String statistics(long handle);
     static native String lastError();
     static native int[] sockets(long handle);

@@ -244,6 +244,7 @@ public final class TunnelService extends VpnService {
             if (fd >= 0 && !protect(fd)) throw new IllegalStateException("Socket protection unavailable");
         }
     }
+    long engineId() { return handle; }
     String statistics() {
         long current = handle;
         if (current == 0) return "";
