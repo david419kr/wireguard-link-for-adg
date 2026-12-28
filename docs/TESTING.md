@@ -8,6 +8,20 @@ Version 1.0.9 was installed as a data-preserving update on an OPPO CPH2671 runni
 
 Version 1.0.10 keeps that ColorOS fallback and requests the stateful small icon in both connection states for One UI. Its build and host checks passed; it was installed on the same OPPO and the installed bytes were verified. The One UI connected-state presentation of this adjustment has not yet been checked on a Samsung device.
 
+## AdG integration diagnostics
+
+With AdGuard protection and the tunnel running, record two snapshots with
+`adb shell dumpsys activity service com.adguard.vpn/.wireguard.TunnelService`.
+Compare the WireGuard process counters only within the same process lifetime.
+Service creation, start commands and native engine starts are counted separately.
+Network events count available/lost callbacks before debouncing. Rebind failures
+include endpoint refresh failures. Sync requests count outgoing AdGuard wake-ups.
+A scheduled retry may be superseded by a state change before it runs.
+
+Compare equal screen-off idle intervals and equal transfers separately with
+the same profile, radio and AdGuard settings. Record device energy and CPU time
+alongside these counters. The counters alone cannot measure power consumption.
+
 ## Limits
 
 Version 1.0.11 adds capped reconnect backoff, explicit socket-rebind failure handling, and fresh endpoint resolution on network changes. Missing DNS answers no longer silently remove an endpoint. AdGuard state is tied to its current Binder registration; losing that registration pauses integration until fresh state arrives. VPN revocation preserves connection intent only for a possible AdGuard handoff, and otherwise respects the revocation.

@@ -34,6 +34,8 @@ public final class IntegrationManager {
     private static final PeerState PEER = new PeerState();
     private static Handler STARTUP;
     private static boolean serverBinding, startupPending;
+    private static int syncRequests;
+    static int syncRequests() { return syncRequests; }
     private static final ServiceConnection SERVER = new ServiceConnection() {
         @Override public void onServiceConnected(ComponentName name, IBinder binder) {
             android.util.Log.i("WireGuardIntegration", "Local integration service ready");
@@ -99,6 +101,7 @@ public final class IntegrationManager {
 
     private static void notifyAdGuard() {
         if (context == null || !isEnabled() || listener() != null) return;
+        syncRequests++;
         context.sendBroadcast(new Intent("synchronize").setPackage(ADGUARD));
         android.util.Log.i("WireGuardIntegration", "Requested AdG integration synchronization");
     }

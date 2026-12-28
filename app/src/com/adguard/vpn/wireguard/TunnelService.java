@@ -23,6 +23,9 @@ import android.service.notification.StatusBarNotification;
 import com.wireguard.config.Config;
 import com.wireguard.config.InetNetwork;
 import com.wireguard.config.Peer;
+import java.io.FileDescriptor;
+import java.io.PrintWriter;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.net.InetAddress;
 import java.util.ArrayList;
 import java.util.List;
@@ -32,6 +35,21 @@ public final class TunnelService extends VpnService {
     private static final String ACTION_DISCONNECT = "com.adguard.vpn.wireguard.DISCONNECT";
     private static final String CHANNEL = "wireguard-tunnel";
     private static final int NOTIFICATION = 4101;
+    // Process lifetime only. Read on demand, without timers, disk I/O or profile identifiers.
+    private static int serviceCreates, serviceDestroys, startCommands;
+    private static final AtomicInteger engineStarts = new AtomicInteger(), engineStops = new AtomicInteger();
+    private static final AtomicInteger networkEvents = new AtomicInteger(), rebinds = new AtomicInteger();
+    private static final AtomicInteger rebindFailures = new AtomicInteger(), peerTimeouts = new AtomicInteger();
+    private static final AtomicInteger retriesScheduled = new AtomicInteger();
+
+    @Override protected void dump(FileDescriptor fd, PrintWriter out, String[] args) {
+        out.println("WireGuard process counters");
+        out.println("serviceCreates=" + serviceCreates + " serviceDestroys=" + serviceDestroys + " startCommands=" + startCommands);
+        out.println("engineStarts=" + engineStarts + " engineStops=" + engineStops + " retriesScheduled=" + retriesScheduled);
+        out.println("networkEvents=" + networkEvents + " rebinds=" + rebinds + " rebindFailures=" + rebindFailures);
+        out.println("syncRequests=" + IntegrationManager.syncRequests() + " peerTimeouts=" + peerTimeouts);
+    }
+
     private HandlerThread thread;
     private Handler worker;
     private volatile long handle;
@@ -55,6 +73,7 @@ public final class TunnelService extends VpnService {
 
     @Override public void onCreate() {
         super.onCreate();
+        serviceCreates++;
         thread = new HandlerThread("wireguard-tunnel"); thread.start();
         worker = new Handler(thread.getLooper());
         TunnelController.init(this);
@@ -75,6 +94,7 @@ public final class TunnelService extends VpnService {
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
+        startCommands++;
         if (intent != null && ACTION_DISCONNECT.equals(intent.getAction()))
             TunnelController.setEnabled(this, false);
         showNotification();
@@ -88,6 +108,7 @@ public final class TunnelService extends VpnService {
     private void retryLater() {
         if (!destroyed && TunnelController.isEnabled()) {
             worker.removeCallbacks(reconcile);
+            retriesScheduled.incrementAndGet();
             worker.postDelayed(reconcile, RecoveryPolicy.retryDelay(retries++));
         }
     }
@@ -105,6 +126,7 @@ public final class TunnelService extends VpnService {
                 showNotification();
                 IntegrationManager.awaitInitialState(1500);
                 if (!IntegrationManager.isPeerReady()) {
+                    peerTimeouts.incrementAndGet();
                     closeEngine();
                     TunnelController.update(false, "AdG를 열거나 연동을 꺼주세요", "AdG 통합");
                     showNotification();
@@ -154,6 +176,7 @@ public final class TunnelService extends VpnService {
             }
             handle = NativeEngine.start(uapi, String.join(",", local), String.join(",", dns), mtu, fd);
             if (handle == 0) throw new IllegalStateException("Native tunnel unavailable");
+            engineStarts.incrementAndGet();
             proxy = wantedProxy;
             if (!proxy) protectSockets();
             if (proxy) {
@@ -215,6 +238,7 @@ public final class TunnelService extends VpnService {
     }
 
     private void rebindSoon() {
+        networkEvents.incrementAndGet();
         if (destroyed || worker == null) return;
         worker.removeCallbacks(refreshNetwork);
         worker.postDelayed(refreshNetwork, 250);
@@ -224,6 +248,7 @@ public final class TunnelService extends VpnService {
         retries = 0;
         if (handle == 0) { reconcileSoon(); return; }
         try {
+            rebinds.incrementAndGet();
             if (!NativeEngine.networkChanged(handle)) throw new IllegalStateException("Socket rebind failed");
             if (!proxy) protectSockets();
             WireGuardProfile profile = TunnelController.selectedProfile();
@@ -233,6 +258,7 @@ public final class TunnelService extends VpnService {
         } catch (LinkageError unavailable) {
             permanentFailure();
         } catch (Exception failure) {
+            rebindFailures.incrementAndGet();
             closeEngine();
             TunnelController.update(false, "재연결 중", TunnelController.modeKey());
             showNotification();
@@ -254,7 +280,10 @@ public final class TunnelService extends VpnService {
     String runningProfileId() { return runningProfile; }
     private void closeEngine() {
         long previous = handle; handle = 0;
-        if (previous != 0) try { NativeEngine.stop(previous); } catch (RuntimeException | LinkageError stopped) { }
+        if (previous != 0) {
+            engineStops.incrementAndGet();
+            try { NativeEngine.stop(previous); } catch (RuntimeException | LinkageError stopped) { }
+        }
         runningProfile = runningConfig = null;
     }
     private void stopTunnel() {
@@ -349,6 +378,7 @@ public final class TunnelService extends VpnService {
         });
     }
     @Override public void onDestroy() {
+        serviceDestroys++;
         destroyed = true;
         if (networks != null) try { connectivity.unregisterNetworkCallback(networks); } catch (RuntimeException ignored) { }
         TunnelController.detach(this);
