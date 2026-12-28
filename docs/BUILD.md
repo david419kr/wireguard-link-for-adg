@@ -30,6 +30,29 @@ Signing files are never project inputs committed to Git. Reuse an established re
 
 `-SkipNative` reuses locally generated `native/out` files. Use it only after a successful native build. `-SkipTests` is available for local iteration; release validation runs the tests.
 
+## Optional battery field build
+
+Add `-BatteryTest` to the build command to generate a separate manifest under
+`build/`. The APK uses the next patch number, a `-battery` suffix and the next
+version code. Keep the same signing key for an in-place update. Normal builds
+do not start the recorder.
+
+For 52 hours after installation, while the tunnel service runs, the test build
+records battery level, charge counter, power and screen state, mode, process
+CPU time and UID byte counters on mode, power and screen changes and every
+15 minutes of awake time. The recorder uses no wake alarms or uploads.
+The app-private file is capped at 512 KiB. Recording stops at the limit.
+Records persist for later retrieval and are tagged with the APK update time.
+
+Read the records from a running service with
+`adb shell dumpsys activity service com.adguard.vpn/.wireguard.TunnelService battery-study`.
+The integration broker also supports the same argument. Each `WGSample` line
+contains install and wall time (Unix ms), elapsed ms, PID, process CPU ms,
+level, device charge (µAh), plugged flags, interactive flag, UID RX and TX
+bytes and mode (`off`, `vpn`, `adg`). Charge deltas are device-wide.
+Use Android Batterystats for per-UID estimates and split intervals at charging,
+reboots, process changes and counter resets.
+
 ## Translation maintenance
 
 Edit `localization/messages.json`, then run:

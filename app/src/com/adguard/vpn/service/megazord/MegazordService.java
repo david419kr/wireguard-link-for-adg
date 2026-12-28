@@ -41,6 +41,10 @@ public final class MegazordService extends Service {
         }
     };
 
+    @Override protected void dump(java.io.FileDescriptor fd, java.io.PrintWriter out, String[] args) {
+        com.adguard.vpn.wireguard.BatteryStudy.dump(this, out, args);
+    }
+
     @Override public void onCreate() {
         super.onCreate();
         IntegrationManager.init(this);

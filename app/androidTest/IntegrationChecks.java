@@ -253,6 +253,23 @@ public final class IntegrationChecks extends Instrumentation {
         check(load(store, "same.conf").isEmpty(), "duplicate check lost after legacy import");
     }
 
+    private void batteryBuild() throws Exception {
+        android.content.Context app = getTargetContext();
+        boolean enabled = app.getPackageManager().getPackageInfo(app.getPackageName(), 0).versionName.endsWith("-battery");
+        android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
+        BatteryStudy study = BatteryStudy.start(app, handler);
+        check((study != null) == enabled, "battery recording build gate");
+        if (!enabled) return;
+        runOnMainSync(() -> {
+            study.mode("adg");
+            study.mode("off");
+            study.stop();
+        });
+        java.io.StringWriter records = new java.io.StringWriter();
+        BatteryStudy.dump(app, new java.io.PrintWriter(records), new String[]{"battery-study"});
+        check(records.toString().contains(",adg\n") && records.toString().contains(",off\n"), "field samples missing");
+    }
+
     @Override public void onCreate(Bundle args) { super.onCreate(args); start(); }
     @Override public void onStart() {
         Bundle result = new Bundle();
@@ -264,6 +281,8 @@ public final class IntegrationChecks extends Instrumentation {
             remoteEnable();
             replacement();
             result.putString("binder", "passed");
+            batteryBuild();
+            result.putString("batteryBuild", "passed");
             imports();
             result.putString("imports", "passed");
             finish(Activity.RESULT_OK, result);

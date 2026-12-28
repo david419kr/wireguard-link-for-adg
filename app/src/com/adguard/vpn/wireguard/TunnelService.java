@@ -53,8 +53,10 @@ public final class TunnelService extends VpnService {
         out.println("networkEvents=" + networkEvents + " rebinds=" + rebinds + " rebindFailures=" + rebindFailures);
         out.println("peerTimeouts=" + peerTimeouts);
         IntegrationManager.dump(out);
+        BatteryStudy.dump(this, out, args);
     }
 
+    private BatteryStudy study;
     private HandlerThread thread;
     private Handler worker;
     private volatile long handle;
@@ -91,6 +93,7 @@ public final class TunnelService extends VpnService {
         TunnelController.init(this);
         IntegrationManager.init(this);
         TunnelController.attach(this);
+        study = BatteryStudy.start(this, worker);
         NotificationManager manager = getSystemService(NotificationManager.class);
         manager.createNotificationChannel(new NotificationChannel(CHANNEL, UiText.t(this, "WireGuard 연결"), NotificationManager.IMPORTANCE_LOW));
         connectivity = getSystemService(ConnectivityManager.class);
@@ -225,6 +228,7 @@ public final class TunnelService extends VpnService {
             runningConfig = profile.config;
             networkRetries = 0;
             if (proxy) { vpnRevoked = false; worker.removeCallbacks(revokeTimeout); }
+            if (study != null) study.mode(proxy ? "adg" : "vpn");
             TunnelController.update(true, "연결됨", mode);
             showNotification(profile);
         } catch (LinkageError unavailable) {
@@ -325,6 +329,7 @@ public final class TunnelService extends VpnService {
     private void closeEngine() {
         long previous = handle; handle = 0;
         if (previous != 0) {
+            if (study != null) study.mode("off");
             engineStops.incrementAndGet();
             try { NativeEngine.stop(previous); } catch (RuntimeException | LinkageError stopped) { }
         }
@@ -436,7 +441,11 @@ public final class TunnelService extends VpnService {
         TunnelController.detach(this);
         if (worker != null) {
             worker.removeCallbacksAndMessages(null);
-            worker.post(() -> { closeEngine(); thread.quitSafely(); });
+            worker.post(() -> {
+                closeEngine();
+                if (study != null) study.stop();
+                thread.quitSafely();
+            });
         }
         TunnelController.update(false, TunnelController.isEnabled() ? "연결이 중단되었습니다" : TunnelController.statusKey(), TunnelController.modeKey());
         super.onDestroy();

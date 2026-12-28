@@ -4,6 +4,7 @@ param(
     [string]$Keystore,
     [string]$PasswordFile,
     [string]$KeyAlias = 'release',
+    [switch]$BatteryTest,
     [switch]$SkipNative,
     [switch]$SkipTests
 )
@@ -36,7 +37,16 @@ Remove-Item -LiteralPath $generated -Recurse -Force
 New-Item -ItemType Directory -Force $generated | Out-Null
 & (Join-Path $bt 'aapt2.exe') compile --dir app/res -o build/resources.zip
 Check 'Resource compilation failed'
-& (Join-Path $bt 'aapt2.exe') link -I $android --manifest app/AndroidManifest.xml --java build/generated --min-sdk-version 28 --target-sdk-version 35 -o build/resources.apk build/resources.zip
+$manifestPath = 'app/AndroidManifest.xml'
+if ($BatteryTest) {
+    $manifest = [xml](Get-Content -LiteralPath $manifestPath -Raw)
+    $version = [version]$manifest.manifest.versionName
+    $manifest.manifest.versionName = "$($version.Major).$($version.Minor).$($version.Build + 1)-battery"
+    $manifest.manifest.versionCode = [string]([long]$manifest.manifest.versionCode + 1)
+    $manifestPath = Join-Path $PSScriptRoot 'build/AndroidManifest.xml'
+    $manifest.Save($manifestPath)
+}
+& (Join-Path $bt 'aapt2.exe') link -I $android --manifest $manifestPath --java build/generated --min-sdk-version 28 --target-sdk-version 35 -o build/resources.apk build/resources.zip
 Check 'Resource linking failed'
 $classpath = "$android;build/dependencies/wireguard-config.jar;build/dependencies/core-3.5.4.jar"
 $sources = Get-ChildItem app/src,build/generated -Recurse -Filter '*.java' | Select-Object -ExpandProperty FullName
@@ -62,7 +72,7 @@ python -X utf8 tools/package_payload.py assemble
 Check 'APK assembly failed'
 & (Join-Path $bt 'zipalign.exe') -f -p 4 build/unsigned.apk build/aligned.apk
 Check 'ZIP alignment failed'
-$version = ([xml](Get-Content -LiteralPath app/AndroidManifest.xml -Raw)).manifest.versionName
+$version = ([xml](Get-Content -LiteralPath $manifestPath -Raw)).manifest.versionName
 $output = Join-Path $PSScriptRoot "artifacts/wireguard-link-for-adg-$version.apk"
 if ($Keystore) {
     & (Join-Path $bt 'apksigner.bat') sign --ks $Keystore --ks-type PKCS12 --ks-key-alias $KeyAlias --ks-pass "file:$PasswordFile" --alignment-preserved true --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled false --v4-signing-enabled false --out $output build/aligned.apk
