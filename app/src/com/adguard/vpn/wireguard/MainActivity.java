@@ -437,6 +437,7 @@ public final class MainActivity extends Activity {
         Uri uri = data.getData(); String qr = request == CAMERA ? data.getStringExtra("wireguard_config") : null;
         if (request == CAMERA ? qr == null : uri == null) return;
         busy = true; importButton.setEnabled(false); exportButton.setEnabled(false);
+        Context app = getApplicationContext();
         files.execute(() -> {
             String outcome;
             try {
@@ -454,9 +455,12 @@ public final class MainActivity extends Activity {
                 outcome = request == EXPORT ? UiText.t(this, "ZIP을 저장하지 못했습니다. 저장 공간과 파일 접근 권한을 확인해 주세요.") : UiText.t(this, "가져오지 못했습니다. 올바른 WireGuard 설정·ZIP·QR인지 확인해 주세요. 기존 터널은 유지됩니다.");
             }
             String message = outcome;
-            main.post(() -> {
-                if (isFinishing() || isDestroyed()) return;
-                busy = false; importButton.setEnabled(true); rowSignature = ""; refresh(); toast(message);
+            // The result belongs to the file operation, even if rotation destroyed this activity.
+            app.getMainExecutor().execute(() -> {
+                if (isFinishing()) return;
+                Toast.makeText(app, message, Toast.LENGTH_LONG).show();
+                if (isDestroyed()) return;
+                busy = false; importButton.setEnabled(true); rowSignature = ""; refresh();
             });
         });
     }
