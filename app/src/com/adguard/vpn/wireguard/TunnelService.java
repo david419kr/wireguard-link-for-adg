@@ -67,7 +67,8 @@ public final class TunnelService extends VpnService {
     private boolean lastActive, lastEnabled;
     private ConnectivityManager connectivity;
     private ConnectivityManager.NetworkCallback networks;
-    private final Runnable reconcile = this::reconcile;
+    private static final int RECONCILE_NOW = 1;
+    private final Runnable retry = this::reconcile;
     private final Runnable refreshNetwork = this::refreshNetwork;
     private final Runnable revokeTimeout = () -> {
         if (!destroyed && RecoveryPolicy.revokeTimedOut(vpnRevoked, TunnelController.integrated())) {
@@ -80,7 +81,11 @@ public final class TunnelService extends VpnService {
         super.onCreate();
         serviceCreates++;
         thread = new HandlerThread("wireguard-tunnel"); thread.start();
-        worker = new Handler(thread.getLooper());
+        worker = new Handler(thread.getLooper(), message -> {
+            if (message.what != RECONCILE_NOW) return false;
+            reconcile();
+            return true;
+        });
         TunnelController.init(this);
         IntegrationManager.init(this);
         TunnelController.attach(this);
@@ -108,18 +113,22 @@ public final class TunnelService extends VpnService {
     }
 
     void reconcileSoon() {
-        if (!destroyed && worker != null) { worker.removeCallbacks(reconcile); worker.post(reconcile); }
+        if (destroyed || worker == null) return;
+        worker.removeMessages(RECONCILE_NOW);
+        worker.sendEmptyMessage(RECONCILE_NOW);
     }
     private void retryLater() {
         if (!destroyed && TunnelController.isEnabled()) {
-            worker.removeCallbacks(reconcile);
+            // Never remove a new selection or state change queued during this attempt.
+            worker.removeCallbacks(retry);
             retriesScheduled.incrementAndGet();
-            worker.postDelayed(reconcile, RecoveryPolicy.retryDelay(retries++));
+            worker.postDelayed(retry, RecoveryPolicy.retryDelay(retries++));
         }
     }
 
     private void reconcile() {
         if (destroyed) return;
+        worker.removeCallbacks(retry);
         reconciles.incrementAndGet();
         if (!TunnelController.isEnabled()) { stopTunnel(); return; }
         try {
@@ -130,9 +139,10 @@ public final class TunnelService extends VpnService {
                 IntegrationManager.ensureConnection(!peerTimedOut);
                 if (!peerTimedOut) {
                     TunnelController.update(false, "AdG 연동 상태 확인 중", "AdG 통합");
-                    showNotification(profile);
                 }
+                showNotification(profile);
                 IntegrationManager.awaitInitialState(1500);
+                if (destroyed || worker.hasMessages(RECONCILE_NOW)) return;
                 if (!IntegrationManager.isPeerReady()) {
                     peerTimeouts.incrementAndGet();
                     peerTimedOut = true;
@@ -168,6 +178,7 @@ public final class TunnelService extends VpnService {
             catch (Exception invalid) { permanentFailure(); return; }
             String uapi = EndpointResolver.userspace(cfg);
             if (!TunnelController.isEnabled()) { stopTunnel(); return; }
+            if (destroyed || worker.hasMessages(RECONCILE_NOW)) return;
             if (RecoveryPolicy.waitForPeer(IntegrationManager.isEnabled(), IntegrationManager.isInstalled(), IntegrationManager.isPeerReady())
                     || wantedProxy != TunnelController.integrated()) { reconcileSoon(); return; }
             List<String> local = new ArrayList<>(), dns = new ArrayList<>(), routes = new ArrayList<>();
@@ -297,7 +308,8 @@ public final class TunnelService extends VpnService {
     }
     private void stopTunnel() {
         peerTimedOut = false;
-        worker.removeCallbacks(reconcile);
+        worker.removeMessages(RECONCILE_NOW);
+        worker.removeCallbacks(retry);
         worker.removeCallbacks(refreshNetwork);
         worker.removeCallbacks(revokeTimeout);
         closeEngine();
