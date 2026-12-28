@@ -1,0 +1,162 @@
+// Copyright 2026 david419kr
+// SPDX-License-Identifier: Apache-2.0
+package com.adguard.vpn.wireguard;
+
+import android.app.Activity;
+import android.app.Instrumentation;
+import android.net.Uri;
+import android.os.Binder;
+import android.os.Bundle;
+import android.os.IBinder;
+import android.os.Parcel;
+import android.os.RemoteException;
+import java.io.File;
+import java.io.InputStream;
+import java.lang.reflect.Proxy;
+import java.nio.file.Files;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.zip.ZipException;
+
+/** Runs on an empty emulator. No AdGuard app, real keys or remote peers required. */
+public final class IntegrationChecks extends Instrumentation {
+    private static final String APP = IntegrationManager.ADGUARD;
+
+    private static void check(boolean ok, String label) {
+        if (!ok) throw new AssertionError(label);
+    }
+
+    private static final class Peer extends Binder {
+        final CountDownLatch started = new CountDownLatch(1), release = new CountDownLatch(1);
+        final Semaphore signals = new Semaphore(0);
+        final AtomicInteger calls = new AtomicInteger();
+        final int blockAt;
+
+        Peer(int blockAt) { this.blockAt = blockAt; }
+
+        @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) {
+            data.enforceInterface("com.adguard.kit.integration.MegazordListener");
+            byte query = data.readByte();
+            reply.writeNoException();
+            if (code == 1) {
+                Bundle result = new Bundle();
+                if (query == 1) {
+                    int n = calls.incrementAndGet();
+                    if (n == blockAt) {
+                        started.countDown();
+                        try { check(release.await(10, TimeUnit.SECONDS), "stuck test peer"); }
+                        catch (InterruptedException e) { throw new AssertionError(e); }
+                    }
+                    // Empty before the delayed response, inactive when delayed, active afterward.
+                    if (n >= blockAt) result.putBoolean("is_core_functionality_working", n != blockAt);
+                }
+                reply.writeInt(1);
+                result.writeToParcel(reply, 0);
+            } else if (code == 2 && query == 0) signals.release();
+            else if (code == 3) reply.writeInt(0);
+            return true;
+        }
+
+        void drain() throws Exception {
+            IntegrationManager.peerDataChanged(IntegrationManager.VPN, (byte) 0);
+            check(signals.tryAcquire(4, TimeUnit.SECONDS), "event queue blocked");
+        }
+    }
+
+    private static void reversedReplies(int blockAt) throws Exception {
+        Peer peer = new Peer(blockAt);
+        check(IntegrationManager.register(APP, peer), "register");
+        try {
+            if (blockAt == 2) {
+                peer.drain();
+                IntegrationManager.ensureConnection(false);
+            }
+            check(peer.started.await(4, TimeUnit.SECONDS), "state query missing");
+            for (int i = 0; i < 5; i++) IntegrationManager.ensureConnection(false);
+            IntegrationManager.peerBundle(APP, (byte) 1, true);
+            check(IntegrationManager.isAdGuardWorking(), "newer state missing");
+            peer.release.countDown();
+            peer.drain();
+            check(IntegrationManager.isAdGuardWorking(), "stale state replaced newer response");
+            check(peer.calls.get() == blockAt + 1, "duplicate state queries");
+        } finally {
+            peer.release.countDown();
+            IntegrationManager.unregister(APP, peer);
+        }
+    }
+
+    private static void replacement() throws Exception {
+        Peer old = new Peer(1), next = new Peer(0);
+        check(IntegrationManager.register(APP, old), "first registration");
+        try {
+            check(old.started.await(4, TimeUnit.SECONDS), "first call missing");
+            check(IntegrationManager.register(APP, next), "replacement");
+            next.drain();
+            check(next.calls.get() == 1 && IntegrationManager.isAdGuardWorking(), "blocked replacement");
+            IBinder dead = (IBinder) Proxy.newProxyInstance(IntegrationChecks.class.getClassLoader(),
+                    new Class<?>[]{IBinder.class}, (proxy, method, args) -> {
+                        if (method.getName().equals("linkToDeath")) throw new RemoteException("gone");
+                        if (method.getName().equals("equals")) return proxy == args[0];
+                        throw new AssertionError(method.getName());
+                    });
+            check(!IntegrationManager.register(APP, dead), "accepted dead listener");
+            check(IntegrationManager.isAdGuardWorking(), "lost active state");
+            check(IntegrationManager.unregister(APP, next), "lost active registration");
+        } finally { old.release.countDown(); }
+    }
+
+    private List<WireGuardProfile> load(ProfileStore store, String name) throws Exception {
+        File input = new File(getTargetContext().getCacheDir(), name);
+        try (InputStream source = getContext().getAssets().open(name)) {
+            Files.copy(source, input.toPath());
+            return store.importUri(Uri.fromFile(input), false);
+        } finally { Files.deleteIfExists(input.toPath()); }
+    }
+
+    private void imports() throws Exception {
+        ProfileStore store = new ProfileStore(getTargetContext());
+        check(store.list().isEmpty(), "expected empty test store");
+        check(load(store, "stored.zip").size() == 1, "stored ZIP");
+        try (InputStream in = getContext().getAssets().open("descriptor.zip")) {
+            try {
+                ProfileStore.decodeImport(in.readAllBytes(), "descriptor.zip");
+                throw new AssertionError("fixture did not exercise JNI recovery");
+            } catch (ZipException expected) { }
+        }
+        check(load(store, "descriptor.zip").size() == 1, "stored descriptor ZIP");
+        check(load(store, "mixed.zip").size() == 2, "mixed ZIP");
+        check(load(store, "mac.zip").size() == 1, "macOS metadata");
+        WireGuardProfile p = store.list().get(0);
+        String raw = "# local edit\n" + p.config;
+        store.update(p.id, p.name, raw);
+        check(load(store, "same.conf").isEmpty(), "edited profile duplicated");
+        for (String name : new String[]{"invalid.conf", "unknown.conf", "partial.zip"}) {
+            try { load(store, name); throw new AssertionError("accepted " + name); }
+            catch (InvalidProfile expected) {
+                check(!expected.getMessage().contains("private-test-text"), "raw values in import error");
+            }
+        }
+        List<WireGuardProfile> saved = new ProfileStore(getTargetContext()).list();
+        check(saved.size() == 5 && saved.get(0).config.equals(raw), "failure changed stored profiles");
+    }
+
+    @Override public void onCreate(Bundle args) { super.onCreate(args); start(); }
+    @Override public void onStart() {
+        Bundle result = new Bundle();
+        try {
+            reversedReplies(1);
+            reversedReplies(2);
+            replacement();
+            result.putString("binder", "passed");
+            imports();
+            result.putString("imports", "passed");
+            finish(Activity.RESULT_OK, result);
+        } catch (Throwable e) {
+            result.putString("error", android.util.Log.getStackTraceString(e));
+            finish(Activity.RESULT_CANCELED, result);
+        }
+    }
+}

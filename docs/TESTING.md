@@ -8,6 +8,18 @@ Version 1.0.9 was installed as a data-preserving update on an OPPO CPH2671 runni
 
 Version 1.0.10 keeps that ColorOS fallback and requests the stateful small icon in both connection states for One UI. Its build and host checks passed; it was installed on the same OPPO and the installed bytes were verified. The One UI connected-state presentation of this adjustment has not yet been checked on a Samsung device.
 
+## Android integration checks
+
+On Windows, run `./build.ps1` and then `python tools/test_android.py emulator-5554`
+with the serial of a fresh, disposable Android 16 emulator. The script signs both
+APKs with a temporary test key and leaves them installed on that emulator.
+It refuses a target with AdGuard, this VPN or the test package already installed.
+
+The checks use local Binder objects to reorder initial and retry replies, stall
+a replaced listener and reject a dead replacement. Synthetic files exercise
+the URI importer, JNI ZIP recovery, Android Keystore persistence, duplicate
+detection after editing and rejection of invalid or partially valid archives.
+
 ## AdG integration diagnostics
 
 With AdGuard protection and the tunnel running, record two snapshots with
