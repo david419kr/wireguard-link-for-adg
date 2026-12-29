@@ -9,9 +9,13 @@ final class RecoveryPolicy {
     static boolean keepStandalone(boolean running, boolean proxy, boolean revoked, boolean sameProfile) {
         return running && !proxy && !revoked && sameProfile;
     }
-    static boolean keepAfterRevoke(boolean integration, boolean installed, boolean ready, boolean working) {
-        return integration && installed && (!ready || working);
+    static final long HANDOFF_MS = 10_000;
+    enum Handoff { WAIT, PROXY, STOP }
+
+    static Handoff handoff(boolean integration, boolean installed, boolean working, long remainingMs) {
+        if (!integration || !installed || remainingMs <= 0) return Handoff.STOP;
+        // Android can revoke the TUN before AdG sends its protection-on notification.
+        return working ? Handoff.PROXY : Handoff.WAIT;
     }
-    static boolean revokeTimedOut(boolean revoked, boolean working) { return revoked && !working; }
     private RecoveryPolicy() {}
 }

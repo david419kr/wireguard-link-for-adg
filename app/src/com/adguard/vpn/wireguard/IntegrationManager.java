@@ -128,6 +128,13 @@ public final class IntegrationManager {
         });
     }
 
+    static synchronized void refreshForHandoff() {
+        if (!isEnabled()) return;
+        // A cached OFF answer is valid for normal operation, but may predate this handoff.
+        if (listener() != null) enqueue(Event.STATE);
+        else ensureConnection(false);
+    }
+
     public static void onServerCreated() { STARTUP.post(IntegrationManager::notifyAdGuard); }
 
     private static void notifyAdGuard() {

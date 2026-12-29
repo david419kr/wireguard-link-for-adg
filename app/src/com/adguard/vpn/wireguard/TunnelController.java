@@ -85,6 +85,8 @@ public final class TunnelController {
     static String statusKey() { return state; }
     public static boolean needsVpnPermission(Context source) {
         init(source);
+        TunnelService current = service;
+        if (current != null && current.awaitingHandoff()) return false;
         if (IntegrationManager.isEnabled() && IntegrationManager.isInstalled() && !IntegrationManager.isPeerReady()) return false;
         return !integrated() && VpnService.prepare(context) != null;
     }
@@ -138,7 +140,7 @@ public final class TunnelController {
         port = availablePort();
         preferences.edit().putInt("proxy_port", port).commit();
     }
-    private static void requestSync() {
+    static void requestSync() {
         TunnelService current = service;
         if (current != null) { current.reconcileSoon(); return; }
         if (!enabled) { update(false, "연결 해제됨", transport); return; }

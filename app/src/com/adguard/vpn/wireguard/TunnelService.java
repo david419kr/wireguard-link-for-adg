@@ -18,6 +18,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.ParcelFileDescriptor;
+import android.os.SystemClock;
 import android.os.Bundle;
 import android.service.notification.StatusBarNotification;
 import com.wireguard.config.Config;
@@ -64,8 +65,11 @@ public final class TunnelService extends VpnService {
     private volatile Object network = new Object(), boundNetwork = network;
     private volatile String runningProfile;
     private String runningConfig;
-    private boolean proxy, foreground, vpnRevoked;
-    private volatile boolean destroyed;
+    private boolean proxy, foreground;
+    private volatile long handoffDeadline;
+    private long nextHandoffProbe;
+    private int handoffProbes;
+    private volatile boolean destroyed, stopping;
     private int networkRetries, peerRetries;
     private String lastTitle, lastText;
     private boolean lastActive, lastEnabled;
@@ -74,12 +78,28 @@ public final class TunnelService extends VpnService {
     private static final int RECONCILE_NOW = 1;
     private final Runnable retry = this::reconcile;
     private final Runnable refreshNetwork = this::refreshNetwork;
-    private final Runnable revokeTimeout = () -> {
-        if (!destroyed && RecoveryPolicy.revokeTimedOut(vpnRevoked, TunnelController.integrated())) {
+
+    boolean awaitingHandoff() { return handoffDeadline != 0; }
+
+    // Only the tunnel worker schedules probes. A state notification can run
+    // reconcile sooner, but cannot extend the deadline or restart the backoff.
+    private boolean handoffReady() {
+        long now = SystemClock.elapsedRealtime();
+        RecoveryPolicy.Handoff action = RecoveryPolicy.handoff(IntegrationManager.isEnabled(),
+                IntegrationManager.isInstalled(), IntegrationManager.isAdGuardWorking(), handoffDeadline - now);
+        if (action == RecoveryPolicy.Handoff.STOP) {
             TunnelController.setEnabled(this, false);
             stopTunnel();
+            return false;
         }
-    };
+        if (action == RecoveryPolicy.Handoff.PROXY) return true;
+        if (now >= nextHandoffProbe) {
+            IntegrationManager.refreshForHandoff();
+            nextHandoffProbe = now + RecoveryPolicy.retryDelay(handoffProbes++);
+        }
+        worker.postDelayed(retry, Math.min(nextHandoffProbe, handoffDeadline) - now);
+        return false;
+    }
 
     @Override public void onCreate() {
         super.onCreate();
@@ -120,6 +140,7 @@ public final class TunnelService extends VpnService {
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         startCommands++;
+        stopping = false;
         if (intent != null && ACTION_DISCONNECT.equals(intent.getAction()))
             TunnelController.setEnabled(this, false);
         showNotification();
@@ -142,17 +163,18 @@ public final class TunnelService extends VpnService {
     }
 
     private void reconcile() {
-        if (destroyed) return;
+        if (destroyed || stopping) return;
         worker.removeCallbacks(retry);
         reconciles.incrementAndGet();
         if (!TunnelController.isEnabled()) { stopTunnel(); return; }
+        if (awaitingHandoff() && !handoffReady()) return;
         try {
             WireGuardProfile profile = TunnelController.selectedProfile();
             if (profile == null) { permanentFailure(); return; }
-            if (RecoveryPolicy.waitForPeer(IntegrationManager.isEnabled(), IntegrationManager.isInstalled(), IntegrationManager.isPeerReady())) {
+            if (!awaitingHandoff() && RecoveryPolicy.waitForPeer(IntegrationManager.isEnabled(), IntegrationManager.isInstalled(), IntegrationManager.isPeerReady())) {
                 // A missing Binder does not revoke an established Android VPN.
                 // Keep forwarding while waiting for confirmed AdG protection.
-                if (RecoveryPolicy.keepStandalone(handle != 0, proxy, vpnRevoked, matchesRunningProfile(profile))) {
+                if (RecoveryPolicy.keepStandalone(handle != 0, proxy, awaitingHandoff(), matchesRunningProfile(profile))) {
                     IntegrationManager.ensureConnection(false);
                     showNotification(profile);
                     retryLater(peerRetries++);
@@ -177,11 +199,8 @@ public final class TunnelService extends VpnService {
             peerRetries = 0;
             boolean wantedProxy = TunnelController.integrated();
             if (!TunnelController.isEnabled()) { stopTunnel(); return; }
-            if (vpnRevoked && !wantedProxy) {
-                TunnelController.setEnabled(this, false);
-                stopTunnel();
-                return;
-            }
+            // Protection may change again while the profile is being read.
+            if (awaitingHandoff() && !wantedProxy) { reconcileSoon(); return; }
             String mode = wantedProxy ? "AdG 통합" : "WireGuard VPN";
             if (handle != 0 && proxy == wantedProxy && matchesRunningProfile(profile)) {
                 networkRetries = 0;
@@ -235,7 +254,7 @@ public final class TunnelService extends VpnService {
             runningProfile = profile.id;
             runningConfig = profile.config;
             networkRetries = 0;
-            if (proxy) { vpnRevoked = false; worker.removeCallbacks(revokeTimeout); }
+            if (proxy) handoffDeadline = 0;
             if (study != null) study.mode(proxy ? "adg" : "vpn");
             TunnelController.update(true, "연결됨", mode);
             showNotification(profile);
@@ -348,11 +367,12 @@ public final class TunnelService extends VpnService {
         runningProfile = runningConfig = null;
     }
     private void stopTunnel() {
+        stopping = true;
         networkRetries = peerRetries = 0;
         worker.removeMessages(RECONCILE_NOW);
         worker.removeCallbacks(retry);
         worker.removeCallbacks(refreshNetwork);
-        worker.removeCallbacks(revokeTimeout);
+        handoffDeadline = 0;
         closeEngine();
         TunnelController.update(false, "연결 해제됨", TunnelController.modeKey());
         // Keep a dismissible reconnect action without keeping the service in the foreground.
@@ -427,21 +447,17 @@ public final class TunnelService extends VpnService {
     }
     @Override public void onRevoke() {
         if (worker == null || destroyed) return;
-        worker.post(() -> {
-            if (!RecoveryPolicy.keepAfterRevoke(IntegrationManager.isEnabled(), IntegrationManager.isInstalled(),
-                    IntegrationManager.isPeerReady(), IntegrationManager.isAdGuardWorking())) {
-                TunnelController.setEnabled(this, false);
-                stopTunnel();
-                return;
-            }
-            vpnRevoked = true;
-            if (proxy && handle != 0) { vpnRevoked = false; return; }
-            worker.removeCallbacks(revokeTimeout);
-            worker.postDelayed(revokeTimeout, 10000);
+        long deadline = SystemClock.elapsedRealtime() + RecoveryPolicy.HANDOFF_MS;
+        worker.postAtFrontOfQueue(() -> {
+            if (destroyed || stopping || awaitingHandoff() || (proxy && handle != 0)) return;
+            handoffDeadline = deadline;
+            nextHandoffProbe = 0;
+            handoffProbes = 0;
             closeEngine();
-            TunnelController.update(false, "AdG 연동 상태 확인 중", "AdG 통합");
-            showNotification();
-            IntegrationManager.ensureConnection();
+            if (TunnelController.isEnabled() && IntegrationManager.isEnabled() && IntegrationManager.isInstalled()) {
+                TunnelController.update(false, "AdG 연동 상태 확인 중", "AdG 통합");
+                showNotification();
+            }
             reconcileSoon();
         });
     }
@@ -459,7 +475,10 @@ public final class TunnelService extends VpnService {
                 thread.quitSafely();
             });
         }
-        TunnelController.update(false, TunnelController.isEnabled() ? "연결이 중단되었습니다" : TunnelController.statusKey(), TunnelController.modeKey());
+        // A new user connect request can arrive after stopSelf but before onDestroy.
+        // It belongs to the next service, never to the retiring tunnel worker.
+        if (stopping && TunnelController.isEnabled()) TunnelController.requestSync();
+        else TunnelController.update(false, TunnelController.isEnabled() ? "연결이 중단되었습니다" : TunnelController.statusKey(), TunnelController.modeKey());
         super.onDestroy();
     }
 }
