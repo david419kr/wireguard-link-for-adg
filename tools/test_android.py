@@ -64,7 +64,7 @@ def main(serial, temp):
         sys.exit("Use a fresh emulator without AdGuard, the VPN or the test package.")
     fixtures(temp / "assets")
     classes = temp / "classes"
-    run("javac", "-encoding", "UTF-8", "-cp", os.pathsep.join([str(ANDROID), "build/classes"]),
+    run("javac", "-encoding", "UTF-8", "-cp", os.pathsep.join([str(ANDROID), str(ANDROID.parent / "optional/android.test.mock.jar"), "build/classes"]),
         "-d", classes, SOURCE / "IntegrationChecks.java")
     run("jar", "cf", temp / "checks.jar", "-C", classes, ".")
     run("java", "-cp", BT / "lib/d8.jar", "com.android.tools.r8.D8", "--min-api", "28", "--lib", ANDROID,
@@ -82,10 +82,16 @@ def main(serial, temp):
         run("java", "-jar", BT / "lib/apksigner.jar", "sign", "--ks", key, "--ks-pass", "pass:android",
             "--out", signed, apk)
         run(*adb, "install", signed)
-    result = subprocess.check_output([*adb, "shell", "am", "instrument", "-w",
-        "local.wg.checks/com.adguard.vpn.wireguard.IntegrationChecks"], timeout=90, text=True)
+    # Only the freshly installed test build on the disposable emulator gets VPN consent.
+    consent = [*adb, "shell", "cmd", "appops", "set", "com.adguard.vpn", "ACTIVATE_VPN"]
+    run(*consent, "allow")
+    try:
+        result = subprocess.check_output([*adb, "shell", "am", "instrument", "-w",
+            "local.wg.checks/com.adguard.vpn.wireguard.IntegrationChecks"], timeout=90, text=True)
+    finally:
+        run(*consent, "default")
     print(result)
-    if "INSTRUMENTATION_CODE: -1" not in result or "imports=passed" not in result:
+    if "INSTRUMENTATION_CODE: -1" not in result or "imports=passed" not in result or "handoff=passed" not in result:
         sys.exit("Android integration checks failed")
 
 

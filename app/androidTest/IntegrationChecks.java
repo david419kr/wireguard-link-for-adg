@@ -4,12 +4,19 @@ package com.adguard.vpn.wireguard;
 
 import android.app.Activity;
 import android.app.Instrumentation;
+import android.content.Context;
+import android.content.ContextWrapper;
+import android.content.Intent;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Binder;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Parcel;
 import android.os.RemoteException;
+import android.os.SystemClock;
+import android.test.mock.MockPackageManager;
 import java.io.File;
 import java.io.InputStream;
 import java.lang.reflect.Proxy;
@@ -18,7 +25,9 @@ import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 import java.util.zip.ZipException;
 
 /** Runs on an empty emulator. No AdGuard app, real keys or remote peers required. */
@@ -253,6 +262,85 @@ public final class IntegrationChecks extends Instrumentation {
         check(load(store, "same.conf").isEmpty(), "duplicate check lost after legacy import");
     }
 
+    private static void await(BooleanSupplier condition, String failure) throws Exception {
+        long end = SystemClock.elapsedRealtime() + 8000;
+        while (!condition.getAsBoolean() && SystemClock.elapsedRealtime() < end) Thread.sleep(30);
+        check(condition.getAsBoolean(), failure);
+    }
+
+    private void delayedHandoff() throws Exception {
+        Context app = getTargetContext();
+        // Only IntegrationManager sees the mock installation. Use a real local TUN
+        // with a documentation-only route and no remote endpoint.
+        java.lang.reflect.Field context = IntegrationManager.class.getDeclaredField("context");
+        context.setAccessible(true);
+        Context original = (Context) context.get(null);
+        PackageManager packages = new MockPackageManager() {
+            @Override public ApplicationInfo getApplicationInfo(String name, int flags) {
+                ApplicationInfo info = new ApplicationInfo();
+                info.metaData = new Bundle();
+                info.metaData.putInt("com.adguard.integration.version", 3);
+                return info;
+            }
+        };
+        AtomicBoolean protection = new AtomicBoolean(false);
+        Peer peer = new Peer(0) {
+            @Override Bundle response(int n) {
+                Bundle reply = new Bundle();
+                reply.putBoolean("is_core_functionality_working", protection.get());
+                return reply;
+            }
+        };
+        ProfileStore store = new ProfileStore(app);
+        String config = "[Interface]\nPrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE=\n"
+                + "Address = 10.121.0.2/32\n[Peer]\nPublicKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAI=\n"
+                + "AllowedIPs = 192.0.2.0/24\n";
+        store.select(store.importText("Handoff", config).get(0).id);
+        Activity screen = startActivitySync(new Intent(app, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        try {
+            context.set(null, new ContextWrapper(original) {
+                @Override public PackageManager getPackageManager() { return packages; }
+            });
+            check(IntegrationManager.register(APP, peer), "inactive peer");
+            peer.drain();
+            runOnMainSync(() -> TunnelController.setEnabled(app, true));
+            await(() -> TunnelController.engineId() != 0, "standalone tunnel not started");
+            java.lang.reflect.Field owner = TunnelController.class.getDeclaredField("service");
+            owner.setAccessible(true);
+            TunnelService service = (TunnelService) owner.get(null);
+            for (boolean notify : new boolean[]{true, false}) {
+                long tun = TunnelController.engineId();
+                service.onRevoke();
+                await(() -> TunnelController.engineId() == 0, "revoked TUN still open");
+                Thread.sleep(4800); // Observed gap between revocation and AdG activation.
+                check(TunnelController.isEnabled() && !TunnelController.isConnected(), "lost handoff intent");
+                check(!TunnelController.needsVpnPermission(app), "VPN consent requested while waiting");
+                protection.set(true);
+                if (notify) IntegrationManager.peerDataChanged(APP, (byte) 1);
+                await(() -> TunnelController.isConnected() && TunnelController.integrated()
+                        && TunnelController.engineId() != tun, "proxy did not start");
+                long proxy = TunnelController.engineId();
+                protection.set(false);
+                IntegrationManager.peerDataChanged(APP, (byte) 1);
+                await(() -> TunnelController.isConnected() && !TunnelController.integrated()
+                        && TunnelController.engineId() != proxy, "standalone tunnel not restored");
+            }
+            service.onRevoke();
+            await(service::awaitingHandoff, "no pending handoff");
+            runOnMainSync(() -> TunnelController.setEnabled(app, false));
+            protection.set(true);
+            IntegrationManager.peerDataChanged(APP, (byte) 1);
+            peer.drain();
+            await(() -> !service.awaitingHandoff(), "handoff not cancelled");
+            check(!TunnelController.isEnabled() && !TunnelController.isConnected(), "disconnect ignored");
+        } finally {
+            runOnMainSync(() -> TunnelController.setEnabled(app, false));
+            context.set(null, original);
+            IntegrationManager.unregister(APP, peer);
+            runOnMainSync(screen::finish);
+        }
+    }
+
     private void batteryBuild() throws Exception {
         android.content.Context app = getTargetContext();
         boolean enabled = app.getPackageManager().getPackageInfo(app.getPackageName(), 0).versionName.endsWith("-battery");
@@ -285,6 +373,8 @@ public final class IntegrationChecks extends Instrumentation {
             result.putString("batteryBuild", "passed");
             imports();
             result.putString("imports", "passed");
+            delayedHandoff();
+            result.putString("handoff", "passed");
             finish(Activity.RESULT_OK, result);
         } catch (Throwable e) {
             result.putString("error", android.util.Log.getStackTraceString(e));

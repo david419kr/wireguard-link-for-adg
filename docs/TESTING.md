@@ -14,6 +14,10 @@ On Windows, run `./build.ps1` and then `python tools/test_android.py emulator-55
 with the serial of a fresh, disposable Android 16 emulator. The script signs both
 APKs with a temporary test key and leaves them installed on that emulator.
 It refuses a target with AdGuard, this VPN or the test package already installed.
+The runner temporarily grants VPN consent to the emulator test build and resets it
+afterward. The handoff check uses a local TUN with a documentation-only route,
+calls the service revocation callback and simulates a 4.8-second delay in AdG
+activation both with and without a state notification. It also checks cancellation.
 
 The checks use local Binder objects to reorder initial and retry replies, stall
 a replaced listener, reject a dead replacement and recover after a failed
