@@ -150,6 +150,14 @@ public final class TunnelService extends VpnService {
             WireGuardProfile profile = TunnelController.selectedProfile();
             if (profile == null) { permanentFailure(); return; }
             if (RecoveryPolicy.waitForPeer(IntegrationManager.isEnabled(), IntegrationManager.isInstalled(), IntegrationManager.isPeerReady())) {
+                // A missing Binder does not revoke an established Android VPN.
+                // Keep forwarding while waiting for confirmed AdG protection.
+                if (RecoveryPolicy.keepStandalone(handle != 0, proxy, vpnRevoked, matchesRunningProfile(profile))) {
+                    IntegrationManager.ensureConnection(false);
+                    showNotification(profile);
+                    retryLater(peerRetries++);
+                    return;
+                }
                 closeEngine();
                 IntegrationManager.ensureConnection(peerRetries == 0);
                 if (peerRetries == 0) {
@@ -175,7 +183,7 @@ public final class TunnelService extends VpnService {
                 return;
             }
             String mode = wantedProxy ? "AdG 통합" : "WireGuard VPN";
-            if (handle != 0 && proxy == wantedProxy && profile.id.equals(runningProfile) && profile.config.equals(runningConfig)) {
+            if (handle != 0 && proxy == wantedProxy && matchesRunningProfile(profile)) {
                 networkRetries = 0;
                 showNotification(profile); return;
             }
@@ -242,6 +250,10 @@ public final class TunnelService extends VpnService {
             retryLater(networkRetries++);
         }
     }
+    private boolean matchesRunningProfile(WireGuardProfile profile) {
+        return profile.id.equals(runningProfile) && profile.config.equals(runningConfig);
+    }
+
     private void permanentFailure() {
         closeEngine();
         TunnelController.failure("연결하지 못했습니다 · 설정과 네트워크를 확인해 주세요");

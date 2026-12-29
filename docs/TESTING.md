@@ -48,7 +48,7 @@ alongside these counters. The counters alone cannot measure power consumption.
 
 ## Limits
 
-Version 1.0.11 adds capped reconnect backoff, explicit socket-rebind failure handling, and fresh endpoint resolution on network changes. Missing DNS answers no longer silently remove an endpoint. AdGuard state is tied to its current Binder registration; losing that registration pauses integration until fresh state arrives. VPN revocation preserves connection intent only for a possible AdGuard handoff, and otherwise respects the revocation.
+Version 1.0.11 adds capped reconnect backoff, explicit socket-rebind failure handling, and fresh endpoint resolution on network changes. Missing DNS answers no longer silently remove an endpoint. AdGuard state is tied to its current Binder registration; losing that registration pauses integration until fresh state arrives. Version 1.0.12 preserves an already running standalone VPN for the same profile and configuration while the AdG listener is unavailable. VPN revocation preserves connection intent only for a possible AdGuard handoff, and otherwise respects the revocation.
 
 Regression checks cover both directions of TCP half-close, explicit UDP sender address/port validation, forced bind failure followed by recovery, endpoint updates without losing peers, DNS failure/re-resolution, and stale peer responses. TCP half-close is always checked through the userspace TCP stack. The real-socket variant skips only on Windows hosts whose direct TCP control also loses the response; Linux CI runs the real-socket case. These are automated checks, not Android Wi-Fi/mobile, battery or long-duration measurements.
 

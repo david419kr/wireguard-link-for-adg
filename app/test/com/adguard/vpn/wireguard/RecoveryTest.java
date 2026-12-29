@@ -24,6 +24,12 @@ public final class RecoveryTest {
         check(!RecoveryPolicy.waitForPeer(false, true, false));
         check(!RecoveryPolicy.waitForPeer(true, false, false));
         check(!RecoveryPolicy.waitForPeer(true, true, true));
+        // Losing the AdG listener preserves only an unchanged, running standalone TUN.
+        check(RecoveryPolicy.keepStandalone(true, false, false, true));
+        check(!RecoveryPolicy.keepStandalone(false, false, false, true));
+        check(!RecoveryPolicy.keepStandalone(true, true, false, true));
+        check(!RecoveryPolicy.keepStandalone(true, false, true, true));
+        check(!RecoveryPolicy.keepStandalone(true, false, false, false));
         check(!RecoveryPolicy.keepAfterRevoke(false,true,true,true));
         check(!RecoveryPolicy.keepAfterRevoke(true,false,true,true));
         check(!RecoveryPolicy.keepAfterRevoke(true,true,true,false));
